@@ -18,6 +18,7 @@ import { DevBridge, devChainState } from './lib/dev.mjs';
 import { ExternalGate } from './lib/external.mjs';
 import { World } from './lib/world.mjs';
 import { shootWorld } from './lib/worldshot.mjs';
+import { isLocalHost } from './lib/local-host.mjs'; // [fork]
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1309,7 +1310,11 @@ async function handleRequest(req, res) {
   }
 }
 
-const server = http.createServer(handleRequest);
+// [fork] Local listener: refuse Host names other than localhost / IP literals (DNS rebinding).
+const server = http.createServer((req, res) => {
+  if (!isLocalHost(req.headers.host)) { res.writeHead(421, { 'Content-Type': 'text/plain' }); res.end('misdirected request'); return; }
+  return handleRequest(req, res);
+});
 
 // External listener: login first, and the dev bridge API does not exist here at all.
 let extServer = null;

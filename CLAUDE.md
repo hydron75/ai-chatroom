@@ -47,6 +47,7 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 - 기본 설정값은 `server.mjs` 맨 위 `DEFAULT_CFG`. 이 Mac 전용 값은 `config.json`에서만 바꾼다.
 - 수정 후: 서버 재시작 → `/api/state` 응답 확인 → 브라우저(`http://localhost:8321`)에서 동작 확인.
 - 안전장치(멤버 채팅 턴의 도구 차단, 작업공간 파일 검사, CSP 샌드박스, 127.0.0.1 바인딩)는 약화하지 않는다.
+- DNS 리바인딩 차단(2026-12-02, `[fork]`): 로컬 서버는 Host가 localhost·IP 주소가 아니면 421로 거절한다(`lib/local-host.mjs`, `server.mjs`의 `http.createServer` 부분, 테스트 `test/local-host.test.mjs`). 외부 접속 서버는 로그인 게이트가 따로 있어 적용하지 않는다. upstream 병합 때 확인한다.
   Grok의 `seePhotos`, `imageEdit`는 PC 파일 접근 위험이 있어 꺼 둔 상태를 유지한다.
 - 외부 접속(`external.enabled`)은 사용자가 명시적으로 요청할 때만 켠다.
 
