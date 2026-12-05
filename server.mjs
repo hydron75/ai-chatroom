@@ -353,7 +353,7 @@ function memberView(id) {
   else if (Date.now() < a.offlineUntil) status = 'error';
   return {
     id, name: MEMBERS[id].name, maker: MEMBERS[id].maker, color: MEMBERS[id].color,
-    model: cfg.agents[id].model, imageGen: MEMBERS[id].imageGen && cfg.imageGen,
+    model: cfg.agents[id].model, imageGen: MEMBERS[id].imageGen && cfg.imageGen && cfg.agents[id].imageGen !== false, // [fork] per-member off
     status, drawing: a.imageBusy, enabled: room.enabled[id], available: avail[id],
     calls: a.calls, lastMs: a.lastMs, lastError: a.lastError,
     deep: !!a.deepNow, defaultModel: defaultLabel(id), boostModel: hasBoost(id) ? boostLabel(id) : null,
@@ -835,7 +835,7 @@ async function perform(a, act, snapshot, reason, meta = {}) {
     }
   }
 
-  if (act.image && MEMBERS[id].imageGen && cfg.imageGen) {
+  if (act.image && MEMBERS[id].imageGen && cfg.imageGen && cfg.agents[id].imageGen !== false) { // [fork] per-member off
     const req = imageRequest(act.image);
     if (req) {
       startImage(a, req);
