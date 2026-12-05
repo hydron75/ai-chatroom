@@ -1,8 +1,12 @@
 // [fork] Offline tests for the Vertex AI chat path (agents.gemini.vertex). No real network or CLI.
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { json, assertNoBlockedCalls } from '../test-support/gemini-offline-guard.mjs';
-const { geminiChat } = await import('../lib/gemini-api.mjs');
+import { tempRoot } from '../test-support/gemini-fixtures.mjs';
+const { geminiChat, vertexToken } = await import('../lib/gemini-api.mjs');
 afterEach(assertNoBlockedCalls);
 
 const TOKEN = 'FAKE_VERTEX_TOKEN_FOR_REGRESSION_ONLY';
@@ -50,4 +54,49 @@ test('vertex chat: missing token fails without calling fetch or falling back to 
   assert.equal(r.ok, false);
   assert.match(r.detail, /no Vertex AI access token/);
   assert.equal(calls.length, 0);
+});
+
+test('vertex chat: missing local attachment returns controlled failure without calling getToken or fetch', async (t) => {
+  const root = tempRoot(t, { key: false });
+  const calls = mockFetch(t, json({}));
+  let tokenCalls = 0;
+  const r = await geminiChat({
+    vertex: { ...vertex, getToken: async () => { tokenCalls++; return TOKEN; } },
+    model: 'gemini-4-neon', prompt: 'P', images: [path.join(root, 'missing.png')],
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.detail, /could not read image attachment/);
+  assert.equal(tokenCalls, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('vertexToken: passes windowsHide, caches per gcloud path, and clears on 401', async (t) => {
+  const seen = [];
+  let n = 0;
+  t.mock.method(childProcess, 'execFile', (bin, args, opts, cb) => {
+    seen.push({ bin, args, opts });
+    cb(null, `FAKE_VERTEX_TOKEN_${++n}\n`);
+  });
+  syncBuiltinESMExports();
+  t.after(() => syncBuiltinESMExports());
+
+  const binA = 'fake-gcloud-a';
+  const binB = 'fake-gcloud-b';
+  const getA = vertexToken(binA);
+  const getB = vertexToken(binB);
+
+  assert.equal(await getA(), 'FAKE_VERTEX_TOKEN_1');
+  assert.equal(await getA(), 'FAKE_VERTEX_TOKEN_1');
+  assert.equal(await getB(), 'FAKE_VERTEX_TOKEN_2');
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].opts.windowsHide, true);
+  assert.equal(seen[1].opts.windowsHide, true);
+
+  // 401 on binA invalidates binA's cache entry while leaving binB cached.
+  mockFetch(t, json({ error: { code: 401, status: 'UNAUTHENTICATED', message: 'expired' } }, 401));
+  const r = await geminiChat({ vertex: { project: 'proj-1', location: 'global', gcloud: binA, getToken: getA }, model: 'gemini-4-neon', prompt: 'P' });
+  assert.equal(r.ok, false);
+  assert.equal(await getB(), 'FAKE_VERTEX_TOKEN_2');
+  assert.equal(await getA(), 'FAKE_VERTEX_TOKEN_3');
+  assert.equal(seen.length, 3);
 });

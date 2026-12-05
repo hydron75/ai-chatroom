@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { KEY, httpMock, assertNoBlockedCalls } from '../test-support/gemini-offline-guard.mjs';
 import { BRIEF, PROMPT, ACTION, text, output, ok, chatArgs, tempRoot, cfg, imageBlock, PNG } from '../test-support/gemini-fixtures.mjs';
-const { geminiChat, geminiImage } = await import('../lib/gemini-api.mjs');
+const { geminiChat, geminiImage, formatUsageLog } = await import('../lib/gemini-api.mjs');
 const { Adapters } = await import('../lib/agents.mjs');
 afterEach(assertNoBlockedCalls);
 
@@ -58,12 +58,50 @@ for (const [name, data] of [['invalid base64', '!!!!not-base64!!!!'], ['non-imag
   });
 }
 
-test('server.mjs turn log shows in/cached/out/think/tool and a non-completed status', () => {
+test('API interaction errors[] diagnostic is preserved and key is redacted on failed status', async (t) => {
+  httpMock(t, ok({ status: 'failed', steps: [], errors: [{ code: 'urn:mock:failure', message: `diagnostic marker ${KEY}` }] }));
+  const r = await geminiChat(chatArgs());
+  assert.equal(r.ok, false);
+  assert.equal(r.detail.includes(KEY), false);
+  assert.match(r.detail, /diagnostic marker \*\*\*/);
+});
+
+test('missing local attachment returns controlled failure without fetch (chat and image)', async (t) => {
+  const root = tempRoot(t);
+  httpMock(t);
+  const chat = await geminiChat(chatArgs({ images: [path.join(root, 'missing.png')] }));
+  assert.equal(chat.ok, false);
+  assert.match(chat.detail, /could not read image attachment/);
+  const img = await geminiImage({ key: KEY, prompt: 'draw', refImage: path.join(root, 'missing.png'), outDir: root });
+  assert.equal(img.ok, false);
+  assert.match(img.detail, /could not read image attachment/);
+});
+
+test('image output write error returns controlled failure instead of throwing', async (t) => {
+  const root = tempRoot(t);
+  httpMock(t, ok({ steps: [output(imageBlock('image/png', PNG))] }));
+  const notDir = path.join(root, 'not-a-directory');
+  fs.writeFileSync(notDir, 'fixture');
+  const r = await geminiImage({ key: KEY, prompt: 'draw', outDir: notDir });
+  assert.equal(r.ok, false);
+  assert.match(r.detail, /could not save image/);
+});
+
+test('image error detail from HTTP 200 text redacts key', async (t) => {
+  const root = tempRoot(t);
+  httpMock(t, ok({ steps: [output(text(`upstream diagnostic ${KEY}`))] }));
+  const r = await geminiImage({ key: KEY, prompt: 'draw', outDir: root });
+  assert.equal(r.ok, false);
+  assert.equal(r.detail.includes(KEY), false);
+  assert.match(r.detail, /upstream diagnostic \*\*\*/);
+});
+
+test('formatUsageLog formats tokens, suppresses normal completion statuses (completed/STOP), and is used by server.mjs', () => {
+  assert.equal(formatUsageLog(undefined), '');
+  assert.equal(formatUsageLog({ input: 1, cached: 2, output: 3, thoughts: 4, tool: 5, status: 'completed' }), ' tokens in=1 cached=2 out=3 think=4 tool=5');
+  assert.equal(formatUsageLog({ input: 10, cached: 2, output: 5, thoughts: 3, tool: 1, status: 'STOP' }), ' tokens in=10 cached=2 out=5 think=3 tool=1');
+  assert.equal(formatUsageLog({ input: 1, output: 3, thoughts: 4, status: 'incomplete' }), ' tokens in=1 cached=0 out=3 think=4 tool=0 status=incomplete');
+  assert.equal(formatUsageLog({ input: 1, output: 3, thoughts: 4, status: 'MAX_TOKENS' }), ' tokens in=1 cached=0 out=3 think=4 tool=0 status=MAX_TOKENS');
   const src = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
-  const start = '${res.usage ? ', end = " : ''}\\n${res.text";
-  const a = src.indexOf(start) + start.length, b = src.indexOf(end, a);
-  assert.ok(a > start.length && b > a, 'turn log usage fragment not found in server.mjs');
-  const line = new Function('res', `return ${src.slice(a, b)}`);
-  assert.equal(line({ usage: { input: 1, cached: 2, output: 3, thoughts: 4, tool: 5, status: 'completed' } }), ' tokens in=1 cached=2 out=3 think=4 tool=5');
-  assert.equal(line({ usage: { input: 1, output: 3, thoughts: 4, status: 'incomplete' } }), ' tokens in=1 cached=0 out=3 think=4 tool=0 status=incomplete');
+  assert.match(src, /formatUsageLog\(res\.usage\)/, 'server.mjs turn log should delegate to formatUsageLog(res.usage)');
 });

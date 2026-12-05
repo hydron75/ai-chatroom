@@ -1,7 +1,5 @@
-// Explicit opt-in only: desired future behavior, NOT a passing baseline suite.
-// Written against b651038, where all seven failed. Since ecb9533 H01, H03 and H06 pass
-// (fixed and also covered in test/gemini-hardening.test.mjs). H02, H04, H05 and H07 were
-// judged low risk and left open on purpose, so this file still exits nonzero.
+// Hardening checks originally written against b651038 (all seven failed there).
+// All seven (H01–H07) are now resolved and covered in test/gemini-hardening.test.mjs.
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
