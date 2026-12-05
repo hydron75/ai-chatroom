@@ -13,7 +13,7 @@ import { Adapters, killAll } from './lib/agents.mjs';
 import { UsageMonitor } from './lib/usage.mjs';
 import { buildBrief, buildTurn, parseAction, modelLabel } from './lib/prompt.mjs';
 import { Router } from './lib/router.mjs';
-import { AI_IDS, MEMBERS, DEV, displayName, mentions, atMentions, withJosa } from './lib/members.mjs';
+import { AI_IDS, MEMBERS, DEV, displayName, mentions, atMentions, withJosa, canGenerateImage } from './lib/members.mjs';
 import { DevBridge, devChainState } from './lib/dev.mjs';
 import { ExternalGate } from './lib/external.mjs';
 import { World } from './lib/world.mjs';
@@ -353,7 +353,7 @@ function memberView(id) {
   else if (Date.now() < a.offlineUntil) status = 'error';
   return {
     id, name: MEMBERS[id].name, maker: MEMBERS[id].maker, color: MEMBERS[id].color,
-    model: cfg.agents[id].model, imageGen: MEMBERS[id].imageGen && cfg.imageGen && cfg.agents[id].imageGen !== false, // [fork] per-member off
+    model: cfg.agents[id].model, imageGen: canGenerateImage(id, cfg), // [fork]
     status, drawing: a.imageBusy, enabled: room.enabled[id], available: avail[id],
     calls: a.calls, lastMs: a.lastMs, lastError: a.lastError,
     deep: !!a.deepNow, defaultModel: defaultLabel(id), boostModel: hasBoost(id) ? boostLabel(id) : null,
@@ -835,7 +835,7 @@ async function perform(a, act, snapshot, reason, meta = {}) {
     }
   }
 
-  if (act.image && MEMBERS[id].imageGen && cfg.imageGen && cfg.agents[id].imageGen !== false) { // [fork] per-member off
+  if (act.image && canGenerateImage(id, cfg)) { // [fork]
     const req = imageRequest(act.image);
     if (req) {
       startImage(a, req);
