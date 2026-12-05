@@ -89,6 +89,7 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 - 인증은 ADC 토큰(`gcloud auth application-default print-access-token`)을 `Authorization` 헤더로만 보내고 45분 캐시한다. 토큰을 못 얻으면 실패할 뿐 키 경로로 넘어가지 않는다.
 - 리전은 반드시 `global`(us-central1은 2026-12-05 테스트에서 전부 404). 모델은 Vertex에서 200이 확인된 이름만 쓴다: gemini-4-argon·carbon·hydrogen·neon, gemini-3.8/3.7/3.5-flash, 3.5-flash-lite, 3.1-pro-preview, 3.1-flash-lite, 3-flash-preview.
 - 그림(`imageModel`, Nano Banana 2.1)은 Vertex 확인 목록에 없어 계속 `.env`의 `GEMINI_API_KEY`(AI Studio) 경로를 쓴다.
+- 2026-12-05부터 `agents.gemini.imageGen: false`로 Gemini의 그림 생성을 껐다(그림은 GPT가 Codex CLI로, `gpt-6-luna`). 멤버별 끄기는 `server.mjs`(멤버 상태, 이미지 액션)와 `lib/prompt.mjs`(브리프)의 `[fork]` 줄. Gemini는 그림 요청을 받으면 SVG로 그린다. 다시 켜려면 이 항목을 지우고 서버 재시작.
 - 되돌리기: `vertex` 항목을 지우고 서버 재시작. 테스트: `test/gemini-vertex.test.mjs`.
 
 ## Gemini 오프라인 회귀 테스트
