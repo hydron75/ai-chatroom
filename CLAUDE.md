@@ -82,6 +82,15 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 - `node setup.mjs --check`의 Gemini 줄은 agy 로그인 기준이라 이 모드와 무관하다.
 - 수정 위치(`[fork]` 주석): 새 파일 `lib/gemini-api.mjs`. 원작자 파일은 `lib/agents.mjs`(import, available, maxPromptChars, geminiApiMode, chat·image의 gemini 분기, 반환값 usage, 그리고 11-16의 agyEnv·agyHome·readEnvKey), `lib/usage.mjs`(skipGemini), `server.mjs`(UsageMonitor 옵션, 턴 로그의 토큰 수). upstream 병합 때 이 부분을 확인한다.
 
+## Gemini 대화를 Vertex AI로 (2026-12-05, `[fork]`)
+
+- 목적: 대화 턴 요금을 AI Studio 키(Developer Program 월 크레딧) 대신 GCP 프로젝트 `gen-lang-client-0310578724`의 무료 체험 크레딧으로 낸다. **결제 계정을 유료로 업그레이드하면 이 크레딧을 Vertex Gemini에 못 쓰게 되므로 업그레이드하지 않는다.**
+- `config.json`의 `agents.gemini`에 `vertex: { project, location: "global", gcloud: "/opt/homebrew/bin/gcloud" }`가 있으면(그리고 `auth: "api"`) 대화 턴만 Vertex `generateContent`(global 엔드포인트)로 보낸다. Vertex Interactions API는 실험 단계이고 모델 지원이 일부라 쓰지 않는다. generateContent는 요청을 저장하지 않는다.
+- 인증은 ADC 토큰(`gcloud auth application-default print-access-token`)을 `Authorization` 헤더로만 보내고 45분 캐시한다. 토큰을 못 얻으면 실패할 뿐 키 경로로 넘어가지 않는다.
+- 리전은 반드시 `global`(us-central1은 2026-12-05 테스트에서 전부 404). 모델은 Vertex에서 200이 확인된 이름만 쓴다: gemini-4-argon·carbon·hydrogen·neon, gemini-3.8/3.7/3.5-flash, 3.5-flash-lite, 3.1-pro-preview, 3.1-flash-lite, 3-flash-preview.
+- 그림(`imageModel`, Nano Banana 2.1)은 Vertex 확인 목록에 없어 계속 `.env`의 `GEMINI_API_KEY`(AI Studio) 경로를 쓴다.
+- 되돌리기: `vertex` 항목을 지우고 서버 재시작. 테스트: `test/gemini-vertex.test.mjs`.
+
 ## Gemini 오프라인 회귀 테스트
 
 - 실행(실제 API·네트워크·CLI 호출 없음, 가짜 키만 사용):
