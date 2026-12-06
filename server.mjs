@@ -20,6 +20,7 @@ import { World } from './lib/world.mjs';
 import { shootWorld } from './lib/worldshot.mjs';
 import { isLocalHost } from './lib/local-host.mjs'; // [fork]
 import { formatUsageLog } from './lib/gemini-api.mjs'; // [fork]
+import { weakEtag, shouldGzip, sendValidated } from './lib/static-cache.mjs'; // [fork]
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1253,27 +1254,30 @@ async function handleApi(req, res, url) {
   return sendJson(res, 404, { error: 'not found' });
 }
 
-function serveStatic(res, file, extraHeaders = {}) {
+// [fork] ETag/304 and gzip for text types (lib/static-cache.mjs).
+function serveStatic(req, res, file, extraHeaders = {}) {
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) { res.writeHead(404); res.end('not found'); return; }
-    res.writeHead(200, {
-      'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
-      'Content-Length': st.size,
-      'Cache-Control': 'no-cache',
-      ...extraHeaders,
+    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const opts = { etag: weakEtag(st), type, headers: extraHeaders, size: st.size, cacheKey: file };
+    if (!shouldGzip(req.headers['accept-encoding'], type, st.size)) {
+      return sendValidated(req, res, { ...opts, body: () => fs.createReadStream(file) });
+    }
+    fs.readFile(file, (e, body) => {
+      if (e) { res.writeHead(404); res.end('not found'); return; }
+      sendValidated(req, res, { ...opts, body });
     });
-    fs.createReadStream(file).pipe(res);
   });
 }
 
 // Pages go out with the room language in <html lang>, which public/i18n.js translates from.
-function serveHtml(res, file) {
-  fs.readFile(file, 'utf8', (err, text) => {
-    if (err) { res.writeHead(404); res.end('not found'); return; }
+function serveHtml(req, res, file) {
+  fs.stat(file, (serr, st) => fs.readFile(file, 'utf8', (err, text) => {
+    if (serr || err) { res.writeHead(404); res.end('not found'); return; }
     const body = Buffer.from(text.replace(/<html lang="[a-z]+">/, `<html lang="${getLang()}">`));
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': body.length, 'Cache-Control': 'no-cache' });
-    res.end(body);
-  });
+    // [fork] lang is part of the validator: changing the room language changes the page.
+    sendValidated(req, res, { etag: weakEtag(st, getLang()), type: 'text/html; charset=utf-8', body, cacheKey: file });
+  }));
 }
 
 // Decoded request path, or null for a malformed one (e.g. a stray "%").
@@ -1298,13 +1302,13 @@ async function handleRequest(req, res) {
     if (p.startsWith('/ws/')) {
       let rel;
       try { rel = store.safeRel(p.slice(4)); } catch { res.writeHead(404); res.end(); return; }
-      return serveStatic(res, store.abs(rel), { 'Content-Security-Policy': WS_CSP, 'X-Content-Type-Options': 'nosniff' });
+      return serveStatic(req, res, store.abs(rel), { 'Content-Security-Policy': WS_CSP, 'X-Content-Type-Options': 'nosniff' });
     }
     const rel = p === '/' ? 'index.html' : p.replace(/^\/+/, '');
     const file = path.normalize(path.join(ROOT, 'public', rel));
     if (!file.startsWith(path.join(ROOT, 'public'))) { res.writeHead(403); res.end(); return; }
-    if (file.endsWith('.html')) return serveHtml(res, file);
-    return serveStatic(res, file);
+    if (file.endsWith('.html')) return serveHtml(req, res, file);
+    return serveStatic(req, res, file);
   } catch (e) {
     console.error(e);
     if (!res.headersSent) sendJson(res, 500, { error: String(e.message || e) });
