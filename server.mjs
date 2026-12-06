@@ -11,6 +11,7 @@ import { setLang, getLang, pick, LANG_DEFAULTS } from './lib/i18n.mjs';
 import { Store } from './lib/store.mjs';
 import { Adapters, killAll } from './lib/agents.mjs';
 import { UsageMonitor } from './lib/usage.mjs';
+import { usagePollDue } from './lib/usage-gate.mjs'; // [fork]
 import { buildBrief, buildTurn, parseAction, modelLabel } from './lib/prompt.mjs';
 import { Router } from './lib/router.mjs';
 import { AI_IDS, MEMBERS, DEV, displayName, mentions, atMentions, withJosa, canGenerateImage } from './lib/members.mjs';
@@ -1291,6 +1292,7 @@ async function handleRequest(req, res) {
       res.write('retry: 2000\n\n');
       clients.add(res);
       req.on('close', () => clients.delete(res));
+      pollUsageIfDue(); // [fork] first browser after an idle gap gets fresh usage
       return;
     }
     if (p.startsWith('/api/dev/')) { await devBridge.handle(req, res, url, { sendJson, readBody }); return; }
@@ -1365,7 +1367,8 @@ if (room.running) startRoom();
 setInterval(tick, 500);
 
 // ---------------------------------------------------------------------------
-// Usage limits: poll every usagePollSec while the room is on, usagePollIdleSec when off.
+// Usage limits: poll every usagePollSec while the room is on, usagePollIdleSec when off
+// and a browser is connected; not at all while off with nobody watching ([fork]).
 
 const usage = new UsageMonitor(HOME_DIR, adapters.bins, {
   onUpdate: () => broadcast('usage', usageView()),
@@ -1385,11 +1388,13 @@ function pushUsageSoon() {
   if (usagePushTimer) return;
   usagePushTimer = setTimeout(() => { usagePushTimer = null; broadcast('usage', usageView()); }, 2000);
 }
-setInterval(() => {
-  const every = (room.running ? cfg.usagePollSec : cfg.usagePollIdleSec) * 1000;
-  if (!usage.polling && Date.now() - usage.lastPoll >= every) usage.pollAll();
-}, 10000);
-usage.pollAll();
+// [fork] Skipped while the room is off and no browser is connected (lib/usage-gate.mjs).
+function pollUsageIfDue() {
+  if (usagePollDue({ now: Date.now(), running: room.running, viewers: clients.size, polling: usage.polling,
+    lastPoll: usage.lastPoll, pollSec: cfg.usagePollSec, idleSec: cfg.usagePollIdleSec })) usage.pollAll();
+}
+setInterval(pollUsageIfDue, 10000);
+pollUsageIfDue();
 
 server.on('error', (e) => {
   if (e.code !== 'EADDRINUSE' && e.code !== 'EACCES') throw e;
