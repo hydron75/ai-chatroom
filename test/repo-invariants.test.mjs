@@ -1,4 +1,4 @@
-// [fork] Automated checks for repository-wide invariants (i18n parity, secret ignores, agent test entrypoint).
+// [fork] Automated checks for repository-wide invariants (i18n parity, secret ignores, agent test entrypoint, memo hygiene, imageGen access).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -104,4 +104,38 @@ test('AGENTS.md and CLAUDE.md both document the cross-platform test command', ()
       `${rel} must document "node scripts/run-tests.mjs" so both Claude Code and Codex run the same Node 22+ cross-platform suite`,
     );
   }
+});
+
+// History belongs in git log and PRs, not in the agent memo files: hashes, PR/issue
+// numbers and test counts go stale on the next commit and pile up over time.
+test('AGENTS.md and CLAUDE.md carry no commit hashes, PR numbers or item counts', () => {
+  const found = [];
+  for (const rel of ['AGENTS.md', 'CLAUDE.md']) {
+    const text = read(rel);
+    for (const m of text.matchAll(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g)) found.push(`${rel}: commit hash "${m[0]}"`);
+    for (const m of text.matchAll(/\d+건/g)) found.push(`${rel}: count "${m[0]}"`);
+    const prose = text
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/`[^`\n]*`/g, '')
+      .replace(/\[[^\]\n]*\]\([^)\n]*\)/g, '')
+      .replace(/https?:\/\/\S+/g, '');
+    for (const m of prose.matchAll(/(?<![\w&])#\d+\b/g)) found.push(`${rel}: number "${m[0]}"`);
+  }
+  assert.deepEqual(found, [], 'Keep history (commit hashes, #numbers, counts) in git log/PRs, not in AGENTS.md or CLAUDE.md');
+});
+
+test('CLAUDE.md stays at or under 8,000 bytes', () => {
+  const size = fs.statSync(path.join(ROOT, 'CLAUDE.md')).size;
+  assert.ok(size <= 8000, `CLAUDE.md is ${size} bytes; move detail to docs/ instead of growing the memo`);
+});
+
+test('image generation switches are read only through canGenerateImage', () => {
+  const files = ['server.mjs', ...fs.readdirSync(path.join(ROOT, 'lib')).filter((f) => f.endsWith('.mjs')).map((f) => `lib/${f}`)];
+  const found = [];
+  for (const rel of files) {
+    let src = read(rel);
+    if (rel === 'lib/members.mjs') src = src.replace(/export function canGenerateImage\([\s\S]*?\n}/, '');
+    for (const m of src.matchAll(/\bcfg\??\.(?:agents(?:\??\.\w+|(?:\?\.)?\[[^\]]+\])\??\.)?imageGen\b/g)) found.push(`${rel}: ${m[0]}`);
+  }
+  assert.deepEqual(found, [], 'Use canGenerateImage(id, cfg) instead of reading cfg.imageGen / cfg.agents.*.imageGen directly');
 });
