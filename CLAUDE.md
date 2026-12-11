@@ -81,6 +81,6 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 
 - 실행(실제 API·네트워크·CLI 호출 없음, 가짜 키만 사용, macOS·Windows·Linux 및 Node.js 22+ 공용):
   `node scripts/run-tests.mjs`
-- `test/gemini-interactions.test.mjs`(기본 42건, 2026-11-26 ChatGPT 작성 후 ecb9533 기준으로 usage 항목 보정), `test/gemini-hardening.test.mjs`(ecb9533 보강분 11건), `test/gemini-vertex.test.mjs`, `test/local-host.test.mjs`, `test/repo-invariants.test.mjs`. 공용 모듈은 `test-support/`. 전부 통과해야 한다.
+- `test/gemini-interactions.test.mjs`, `test/gemini-hardening.test.mjs`, `test/gemini-vertex.test.mjs`, `test/local-host.test.mjs`, `test/repo-invariants.test.mjs`. 공용 모듈은 `test-support/`. 전부 통과해야 한다.
 - `store: false`가 빠지거나 `true`가 되면 실패한다. upstream 병합, `lib/gemini-api.mjs`·`lib/agents.mjs` 수정 뒤에는 반드시 실행한다.
-- `checks/gemini-hardening.check.mjs`는 선택 실행용이고 실패가 정상이다. H02(errors[] 진단), H04(첨부 읽기 실패), H05(이미지 쓰기 실패), H07(이미지 응답 글의 키 마스킹)은 위험이 낮아 보류했다. 고치면 해당 항목이 통과한다.
+- `checks/gemini-hardening.check.mjs`는 선택 실행용이다(`node scripts/run-tests.mjs --checks`). H01~H07은 모두 해결돼 전부 통과해야 하며, 같은 항목이 `test/gemini-hardening.test.mjs`에도 들어 있다.
