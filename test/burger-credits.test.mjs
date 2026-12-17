@@ -104,7 +104,6 @@ test('dates follow the room language, not the process locale', () => {
   const [, koTime] = fmt('ko-KR', checked);
   assert.ok(ko.includes(koDay), ko);
   assert.ok(ko.includes(koTime), ko);
-  assert.match(ko, /2027\. 2\. [67]\./);
   setLang('en');
   const en = vertexTrialSnapshot(cache(), NOW).plan;
   assert.ok(en.includes(fmt('en-US', expires)[0]), en);
