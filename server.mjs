@@ -12,6 +12,7 @@ import { Store } from './lib/store.mjs';
 import { Adapters, killAll } from './lib/agents.mjs';
 import { UsageMonitor } from './lib/usage.mjs';
 import { usagePollDue } from './lib/usage-gate.mjs'; // [fork]
+import { readVertexTrial } from './lib/burger-credits.mjs'; // [fork]
 import { buildBrief, buildTurn, parseAction, modelLabel } from './lib/prompt.mjs';
 import { Router } from './lib/router.mjs';
 import { AI_IDS, MEMBERS, DEV, displayName, mentions, atMentions, withJosa, canGenerateImage } from './lib/members.mjs';
@@ -1377,6 +1378,8 @@ setInterval(tick, 500);
 const usage = new UsageMonitor(HOME_DIR, adapters.bins, {
   onUpdate: () => broadcast('usage', usageView()),
   skipGemini: adapters.geminiApiKeyMode() || adapters.geminiApiMode(), // [fork]
+  // [fork] Vertex trial credit from AI Burger Clock's DB (read-only); cfg.burgerClockDb overrides the path.
+  geminiCredits: adapters.geminiApiMode() && cfg.agents.gemini?.vertex ? () => readVertexTrial(cfg.burgerClockDb || undefined) : null,
 });
 function usageView() {
   const v = usage.view();

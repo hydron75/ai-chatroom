@@ -74,13 +74,14 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 - 키가 없거나 틀리면 호출이 실패할 뿐 agy·구독 로그인으로 넘어가지 않는다. 이 성질을 깨는 수정은 하지 않는다.
 - **Vertex(2026-12-05):** `agents.gemini.vertex`가 있으면 대화 턴만 Vertex `generateContent`(global)로 보낸다. **결제 계정을 유료로 업그레이드하지 않는다**(무료 체험 크레딧을 Vertex Gemini에 못 쓰게 됨). ADC 토큰을 못 얻으면 실패할 뿐 키 경로로 넘어가지 않는다.
 - 리전은 반드시 `global`(us-central1은 2026-12-05 테스트에서 전부 404). 모델은 Vertex에서 200이 확인된 이름만 쓴다: gemini-4-argon·carbon·hydrogen·neon, gemini-3.8/3.7/3.5-flash, 3.5-flash-lite, 3.1-pro-preview, 3.1-flash-lite, 3-flash-preview.
-- 그림은 Vertex 확인 목록에 없어 AI Studio 키 경로를 쓰며, 2026-12-05부터 `agents.gemini.imageGen: false`로 꺼 두었다(그림은 GPT).
+- 그림도 `vertex`가 있으면 Vertex(global, `gemini-nano-banana-3`)로 그린다. 2026-12-18부터 `agents.gemini.imageGen: true`.
+- 사용량 칸(2026-12-18): Vertex 모드에서는 agy `/usage` 대신 AI Burger Clock DB(`~/Library/Application Support/AIBurgerClock/burgerclock.db`)의 Google 크레딧 캐시에서 Welcome credit(Vertex 체험)만 읽기 전용으로 읽는다(`lib/burger-credits.mjs`, 경로는 `config.json`의 `burgerClockDb`로 바꿀 수 있음). 버거클락 값이 3시간보다 오래되면 오류로 표시한다.
 - 단가, 기능 상세, 되돌리기 절차, upstream 병합 때 확인할 수정 위치는 [docs/GEMINI.md](docs/GEMINI.md)에 있다.
 
 ## Gemini 오프라인 회귀 테스트
 
 - 실행(실제 API·네트워크·CLI 호출 없음, 가짜 키만 사용, macOS·Windows·Linux 및 Node.js 22+ 공용):
   `node scripts/run-tests.mjs`
-- `test/gemini-interactions.test.mjs`, `test/gemini-hardening.test.mjs`, `test/gemini-vertex.test.mjs`, `test/local-host.test.mjs`, `test/repo-invariants.test.mjs`. 공용 모듈은 `test-support/`. 전부 통과해야 한다.
+- `test/gemini-interactions.test.mjs`, `test/gemini-hardening.test.mjs`, `test/gemini-vertex.test.mjs`, `test/local-host.test.mjs`, `test/burger-credits.test.mjs`, `test/repo-invariants.test.mjs`. 공용 모듈은 `test-support/`. 전부 통과해야 한다.
 - `store: false`가 빠지거나 `true`가 되면 실패한다. upstream 병합, `lib/gemini-api.mjs`·`lib/agents.mjs` 수정 뒤에는 반드시 실행한다.
 - `checks/gemini-hardening.check.mjs`는 선택 실행용이다(`node scripts/run-tests.mjs --checks`). H01~H07은 모두 해결돼 전부 통과해야 하며, 같은 항목이 `test/gemini-hardening.test.mjs`에도 들어 있다.
