@@ -68,7 +68,7 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 ## Gemini 규칙 (`[fork]`, 상세·이력은 [docs/GEMINI.md](docs/GEMINI.md))
 
 - `config.json`의 `agents.gemini.auth = "api"`이면 `lib/gemini-api.mjs`가 Gemini API를 직접 부른다. agy는 쓰지 않는다. 외부 패키지 없음.
-- 현재 값: `model: "gemini-4-hydrogen"`, `effort: "medium"`, `boost: { model: "gemini-4-neon", effort: "high" }`, `imageModel: "gemini-nano-banana-2.1"`. 별칭(`-latest`)은 쓰지 않고 고정 이름만 쓴다.
+- 현재 값: `model: "gemini-4-hydrogen"`, `effort: "medium"`, `boost: { model: "gemini-4-neon", effort: "high" }`, `imageModel: "gemini-nano-banana-3"`(2026-12-18, Vertex). 별칭(`-latest`)은 쓰지 않고 고정 이름만 쓴다.
 - **`store: false`는 코드에 고정돼 있고 빼면 안 된다.** Interactions API는 기본값이 서버 저장(`store=true`, 유료 등급 55일 보관)이라, 빼면 방 대화와 방장이 올린 사진이 Google 쪽에 남는다. `store:false`이면 아무것도 저장되지 않고 상호작용 ID도 오지 않는다.
 - 키는 `.env`의 `GEMINI_API_KEY=...`. 요청 헤더(`x-goog-api-key`)로만 보내고 로그·오류 문구·커밋에 남기지 않는다(오류 문구에서 키 값을 지운다).
 - 키가 없거나 틀리면 호출이 실패할 뿐 agy·구독 로그인으로 넘어가지 않는다. 이 성질을 깨는 수정은 하지 않는다.
