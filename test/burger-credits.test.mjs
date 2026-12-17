@@ -93,9 +93,21 @@ test('UsageMonitor: skipGemini uses geminiCredits when given, otherwise keeps th
 test('dates follow the room language, not the process locale', () => {
   setLang('ko');
   const ko = vertexTrialSnapshot(cache(), NOW).plan;
+  const fmt = (tag, ms) => [
+    new Date(ms).toLocaleDateString(tag, { year: 'numeric', month: 'numeric', day: 'numeric' }),
+    new Date(ms).toLocaleTimeString(tag, { hour: 'numeric', minute: '2-digit' }),
+  ];
+  const expires = Date.parse('2027-02-06T15:00:00Z');
+  const checked = Date.parse('2026-12-17T22:32:04Z');
+  // Compare with explicitly built formatters: ICU data differs between Node builds.
+  const [koDay] = fmt('ko-KR', expires);
+  const [, koTime] = fmt('ko-KR', checked);
+  assert.ok(ko.includes(koDay), ko);
+  assert.ok(ko.includes(koTime), ko);
   assert.match(ko, /2027\. 2\. [67]\./);
-  assert.doesNotMatch(ko, /AM|PM/);
   setLang('en');
-  assert.match(vertexTrialSnapshot(cache(), NOW).plan, /2\/[67]\/2027/);
+  const en = vertexTrialSnapshot(cache(), NOW).plan;
+  assert.ok(en.includes(fmt('en-US', expires)[0]), en);
+  assert.ok(en.includes(fmt('en-US', checked)[1]), en);
   setLang('ko');
 });
