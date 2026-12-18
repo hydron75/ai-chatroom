@@ -19,7 +19,7 @@ test('only public IPv4 on 80/443', () => {
 
 test('home and odd addresses are refused before connecting, however they are written', async () => {
   for (const u of ['http://127.0.0.1/', 'http://127.1/', 'http://0x7f000001/', 'http://2130706433/', 'http://[::1]/', 'http://[::ffff:7f00:1]/', 'http://localhost/', 'http://user:pw@8.8.8.8/', 'file:///etc/hosts', 'https://8.8.8.8:8321/']) {
-    await assert.rejects(readLink(u, { timeoutMs: 3000 }), (e) => e.code === 'BLOCKED' || e.code === 'ENOTFOUND', u);
+    await assert.rejects(readLink(u, { timeoutMs: 3000 }), { code: 'BLOCKED' }, u);
   }
 });
 
