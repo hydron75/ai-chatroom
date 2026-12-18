@@ -28,6 +28,11 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 | Grok | `POST https://api.grok.com/v1/responses`, `store: false`, `reasoning.effort` | 같은 경로, `response_format: "b64_json"`, 참고 시트는 `image.url`(data URL) |
 
 - **OpenAI·xAI의 `store: false`는 코드에 고정돼 있고 빼면 안 된다.** 두 Responses API는 기본값이 서버 보관(xAI 30일)이라, 빼면 방 대화와 방장 사진이 남는다. 테스트(`test/provider-api.test.mjs`)가 빠지면 실패한다.
+- Claude 브리프에는 `cache_control`(5분 캐시)을 붙인다. 5분 안에 같은 브리프로 다시 부르면 그 부분이 캐시 읽기 단가로 계산된다. 처음 쓸 때(5분 넘게 쉰 뒤 포함)는 입력 단가의 1.25배이고, 로그의 `cached=`로 확인한다.
+- ChatGPT 브리프는 `instructions` 대신 맨 앞 `developer` 메시지로 보내고 그 끝에만 캐시 지점을 둔다(`prompt_cache_options.mode: "explicit"`). GPT-6.2 이상은 `instructions`를 캐시하지 않고, 기본 방식은 매 턴 바뀌는 대화까지 캐시 쓰기 단가(1.25배)로 계산하기 때문이다. 캐시는 30분 이상 유지된다. GPT-5.6보다 오래된 모델은 이 방식을 지원하지 않을 수 있다(미확인).
+- 진심모드 턴은 브리프에 그때그때 다른 이유가 들어가 다시 쓰이지 않으므로 Claude·ChatGPT 모두 캐시 지점을 두지 않는다.
+- Grok은 자동 캐시에 `prompt_cache_key`(고정값 `room-brief`)를 붙여 같은 캐시 서버로 보낸다. xAI 공식 권장이지만 매번 적중하지는 않는다(2026-12-18 방 크기 턴 시험: 키가 있으면 5번 중 2번, 없으면 1번).
+- Gemini(Vertex)는 자동 캐시만 있고 4,096토큰 이상 겹쳐야 한다. 브리프가 약 3,600토큰이라 해당되지 않고, 2026-12-18에 9,500토큰으로 늘려 시험해도 적중하지 않았다. Gemini 4는 수동 캐시를 지원하지 않는다.
 - 방 브리프는 system(`system`/`instructions`), 턴은 user 메시지. 사진은 요청에 inline(base64)으로 넣는다. 도구는 `webSearch: true`일 때 각 회사 웹 검색만 켠다(Claude `web_search_20260318` 최대 3회, OpenAI·xAI `web_search`). 로컬 파일·명령 도구는 없다.
 - Claude 별칭: `sonnet`·`opus`·`haiku`·`fable`은 각각 `claude-sonnet-5-5`·`claude-opus-5-5`·`claude-haiku-5-5`·`claude-fable-5-2`로 바꿔 보낸다. effort를 비우면 모델 기본값(Opus 5.5는 medium, Sonnet 5.5는 high).
 - Claude 거절 대비: Opus 5.5·Sonnet 5.5·Fable 등은 `fallbacks: "default"`(베타 `server-side-fallback-2026-07-01`)를 보내, 안전 분류기가 거절하면 API가 같은 호출 안에서 다른 모델로 다시 돌린다. Haiku 5.5는 지원하지 않아 보내지 않는다.
@@ -36,6 +41,12 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 - ChatGPT `imageModel`이 CLI 때 값(`gpt-6-luna`처럼 이름에 image가 없는 모델)이면 API 모드에서는 `gpt-image-2.6-flare`를 쓴다.
 - 사진 설명(못 보는 멤버용)은 Claude가 API 모드면 Claude API, 아니면 ChatGPT API, 둘 다 아니면 예전 CLI 순서.
 - 로그: `data/logs/<id>.log` 턴 줄에 `tokens in= cached= out= think= tool=`. xAI는 호출 비용을 알려 주므로 `cost=$` 도 붙는다.
+
+## 지난 대화 검색과 PDF (`[fork]`)
+
+- `"history_search": "낱말"`: 서버가 방 기록에서 낱말이 모두 들어간 메시지를 찾아(`lib/history-search.mjs`) 최근 8개를 앞뒤 한 메시지씩과 함께 붙이고 한 번 더 묻는다. 턴에 이미 보이는 최근 대화(`historyForPrompt`)와 시스템 메시지는 뺀다.
+- `"open": "파일.pdf"`: PDF를 요청에 inline으로 넣어 각 회사 API가 직접 읽는다(외부 패키지 없음). 50쪽·10MB까지(`lib/pdf.mjs`), 암호가 걸렸거나 쪽수를 셀 수 없으면 거절한다. 쪽 범위만 골라 보내는 기능은 없다. CLI 모드 멤버는 못 읽는다.
+- 멤버는 PDF를 만들거나 고치거나 지울 수 없다. 방 화면의 사진 첨부로는 PDF를 올릴 수 없고 `workspace/` 폴더에 직접 넣는다.
 
 ## 사용량 칸 (`lib/api-usage.mjs`)
 
@@ -55,4 +66,4 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 
 ## 수정 위치 (`[fork]`)
 
-새 파일 `lib/provider-api.mjs`, `lib/api-usage.mjs`, `test/provider-api.test.mjs`, 이 문서. 원작자 파일은 `lib/agents.mjs`(import, available, canSee, apiMode·apiKey, chat 앞부분, describeImage, image 앞부분), `lib/usage.mjs`(overrides), `server.mjs`(UsageMonitor overrides), `public/app.js`(막대 없는 확인 완료 카드에 "불러오는 중" 안 띄움). `lib/gemini-api.mjs`는 공용 함수 export와 로그의 `end_turn`·`cost=`, `lib/burger-credits.mjs`는 `readCacheValue`·날짜 함수 export. upstream 병합 때 확인한다.
+새 파일 `lib/provider-api.mjs`, `lib/api-usage.mjs`, `lib/history-search.mjs`, `lib/pdf.mjs`, `test/provider-api.test.mjs`, `test/history-pdf.test.mjs`, 이 문서. 지난 대화 검색·PDF는 `server.mjs`(`runTurn`, `ask`, 문구), `lib/agents.mjs`(`canReadPdf`), `lib/gemini-api.mjs`(PDF 형식), `lib/store.mjs`(`isPdf`), `lib/prompt.mjs`, `dev-bridge/mcp-server.mjs`(`workspace_read`), `lib/prompts/*`, `public/app.js`·`public/i18n.js`(`viewer.pdf`)도 고쳤다. 원작자 파일은 `lib/agents.mjs`(import, available, canSee, apiMode·apiKey, chat 앞부분, describeImage, image 앞부분), `lib/usage.mjs`(overrides), `server.mjs`(UsageMonitor overrides), `public/app.js`(막대 없는 확인 완료 카드에 "불러오는 중" 안 띄움). `lib/gemini-api.mjs`는 공용 함수 export와 로그의 `end_turn`·`cost=`, `lib/burger-credits.mjs`는 `readCacheValue`·날짜 함수 export. upstream 병합 때 확인한다.

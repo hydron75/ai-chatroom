@@ -558,10 +558,10 @@ select {
 .lv-crit { --lv: var(--viz-crit); }
 
 .m-quota {
-  display: flex; align-items: center; gap: 6px; width: 100%;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%;
   border: 0; background: none; padding: 3px 0 0; text-align: left;
 }
-.m-quota .track { flex: 1; height: 4px; border-radius: 4px; background: color-mix(in srgb, var(--lv) 20%, var(--side)); overflow: hidden; }
+.m-quota .track { flex: 1 0 36px; height: 4px; border-radius: 4px; background: color-mix(in srgb, var(--lv) 20%, var(--side)); overflow: hidden; }
 .m-quota .track i { display: block; height: 100%; border-radius: 4px; background: var(--lv); }
 .m-quota .q { font-size: 11px; color: var(--faint); white-space: nowrap; }
 .m-quota.stale { opacity: .55; }

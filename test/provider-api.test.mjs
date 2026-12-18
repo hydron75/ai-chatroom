@@ -69,7 +69,7 @@ test('claude: messages request shape, alias mapped, fallback on, text joined, us
   });
   assert.deepEqual(calls[0].body, {
     model: 'claude-sonnet-5-5', max_tokens: 16000, messages: [{ role: 'user', content: [{ type: 'text', text: 'TURN' }] }],
-    system: 'BRIEF', output_config: { effort: 'high' }, tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 3 }], fallbacks: 'default',
+    system: [{ type: 'text', text: 'BRIEF', cache_control: { type: 'ephemeral' } }], output_config: { effort: 'high' }, tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 3 }], fallbacks: 'default',
   });
   assert.deepEqual(r.usage, { input: 15, cached: 5, output: 7, thoughts: 0, tool: 1, total: 22, status: 'end_turn' });
 });
@@ -118,7 +118,7 @@ test('claude: refusal with no text is a failure that names the category', async 
 
 // ---- OpenAI / xAI Responses ----
 
-test('gpt: responses request has store:false (even if asked otherwise), instructions, reasoning, inline photo', async (t) => {
+test('gpt: responses request has store:false (even if asked otherwise), cached brief, reasoning, inline photo', async (t) => {
   const dir = tempDir(t);
   const f = path.join(dir, 'p.png');
   fs.writeFileSync(f, PNG);
@@ -130,8 +130,9 @@ test('gpt: responses request has store:false (even if asked otherwise), instruct
   assert.deepEqual(calls[0].headers, { 'content-type': 'application/json', authorization: `Bearer ${OKEY}` });
   assert.deepEqual(calls[0].body, {
     model: 'gpt-6-sol',
-    input: [{ role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${PNG.toString('base64')}` }, { type: 'input_text', text: 'TURN' }] }],
-    instructions: 'BRIEF', reasoning: { effort: 'low' }, tools: [{ type: 'web_search' }], store: false,
+    input: [{ role: 'developer', content: [{ type: 'input_text', text: 'BRIEF', prompt_cache_breakpoint: { mode: 'explicit' } }] },
+      { role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${PNG.toString('base64')}` }, { type: 'input_text', text: 'TURN' }] }],
+    prompt_cache_options: { mode: 'explicit' }, reasoning: { effort: 'low' }, tools: [{ type: 'web_search' }], store: false,
   });
   assert.deepEqual(r.usage, { input: 20, cached: 4, output: 9, thoughts: 3, tool: 0, total: 29, status: 'completed' });
 });
@@ -146,6 +147,8 @@ test('gpt: incomplete reply with no text fails with the reason', async (t) => {
 test('grok: xAI endpoint, store:false, Bearer key, cost ticks become costUsd', async (t) => {
   const calls = fetchMock(t, respReply({ usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, cost_in_usd_ticks: 25000000 } }));
   const r = await xaiChat({ key: XKEY, model: 'grok-4.7', effort: 'low', system: 'B', prompt: 'T' });
+  assert.equal(calls[0].body.instructions, 'B');
+  assert.equal(calls[0].body.prompt_cache_key, 'room-brief');
   assert.equal(r.ok, true, r.detail);
   assert.equal(calls[0].url, 'https://api.grok.com/v1/responses');
   assert.equal(calls[0].body.store, false);
@@ -257,6 +260,11 @@ test('usage: API credit with granted amounts gives one bar; synthetic values onl
   const s = apiCreditSnapshot('OpenAI', cache([{ kind: 1, currency: 'USD', remainingAmount: 25, grantedAmount: 100 }]), NOW);
   assert.deepEqual(s.windows, [{ id: 'credit', label: 'API credit', usedPct: 75, resetsAt: null }]);
   assert.match(s.plan, /^\$25\.00 left · first expiry /);
+});
+
+test('usage: an empty bucket without a granted amount does not hide the bar', () => {
+  const s = apiCreditSnapshot('Claude', cache([{ kind: 0, currency: 'USD', remainingAmount: 0, grantedAmount: null }, { kind: 1, currency: 'USD', remainingAmount: 75, grantedAmount: 100 }]), NOW);
+  assert.deepEqual(s.windows, [{ id: 'credit', label: 'API credit', usedPct: 25, resetsAt: null }]);
 });
 
 test('usage: purchased credit without a granted amount shows the balance line and no bar', () => {
