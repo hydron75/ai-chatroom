@@ -240,6 +240,8 @@ Claude Code 세션을 MCP로 연결하면 방에 **"개발자"**로 들어와서
 | `lib/usage.mjs` | 각 CLI의 남은 사용량 조회 (모델 호출 없이) |
 | `lib/world.mjs`, `lib/worldshot.mjs`, `public/world.html` | 건축 월드와 스크린샷 |
 | `lib/world-history.mjs` | 건축 기록과 되돌리기 |
+| `lib/link-reader.mjs` | 방장이 올린 링크의 본문 읽기 |
+| `lib/reminders.mjs` | 예약 알림 |
 | `lib/external.mjs`, `set-password.mjs` | 밖에서 접속 |
 | `lib/dev.mjs`, `dev-bridge/` | 개발자 브릿지 |
 | `public/` | 웹 화면 (`public/i18n.js`에 화면 문구) |
