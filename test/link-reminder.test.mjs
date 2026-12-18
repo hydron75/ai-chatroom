@@ -28,6 +28,9 @@ test('only links the owner or the dev session posted', () => {
   assert.equal(sharedLink(list, 'https://example.com/a?b=1'), true);
   assert.equal(sharedLink(list, 'example.com/a'), true);
   assert.equal(sharedLink(list, 'https://example.com/a?b=1&secret=x'), false);
+  const other = [{ from: 'user', text: 'https://notevil.com/a 비밀번호는 1234 https://go.example/r?u=bad.com/x/y.com 와 https://example.com를' }];
+  for (const u of ['https://notevil.com/a 비밀번호는 1234', 'https://notevil.com/a\n비밀', 'evil.com/a', 'bad.com/x', 'y.com', 'https://example.co']) assert.equal(sharedLink(other, u), false, u);
+  for (const u of ['https://notevil.com/a', 'https://example.com/', 'example.com']) assert.equal(sharedLink(other, u), true, u);
   for (const u of ['https://evil.example/x', 'https://sys.example/', '', 'https://']) assert.equal(sharedLink(list, u), false, u);
 });
 
@@ -55,6 +58,7 @@ test('readLink: redirects, gzip, Korean encodings, size cap, other file types, e
     else if (q.url === '/pdf') { s.writeHead(200, { 'content-type': 'application/pdf' }); s.end('%PDF'); }
     else if (q.url === '/loop') { s.writeHead(302, { location: '/loop' }); s.end(); }
     else if (q.url === '/home') { s.writeHead(302, { location: `http://127.0.0.2:${server.address().port}/gz` }); s.end(); }
+    else if (q.url === '/101') q.socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n');
     else if (q.url === '/slow') { s.writeHead(200, html); s.write('<p>'); }
     else { s.writeHead(404); s.end(); }
   });
@@ -72,7 +76,8 @@ test('readLink: redirects, gzip, Korean encodings, size cap, other file types, e
   await assert.rejects(readLink(`${base}/loop`, opts), { code: 'STATUS' });
   await assert.rejects(readLink(`${base}/none`, opts), { code: 'STATUS', status: 404 });
   await assert.rejects(readLink(`${base}/bad`, opts));
-  const texts = { linkTitle: (u) => `L ${u}`, linkNotShared: 'NO', linkFail: (w) => `FAIL ${w}`, linkSlow: 'SLOW', linkNote: 'NOTE', linkDates: (a) => `D ${a || '?'}`, linkThin: 'THIN' };
+  await assert.rejects(readLink(`${base}/101`, { ...opts, timeoutMs: 2000 }));
+  const texts = { linkTitle: (u) => `L ${u}`, linkNotShared: 'NO', linkFail: (w) => `FAIL ${w}`, linkSlow: 'SLOW', linkNote: 'NOTE', linkDates: (a, b) => `D ${a || '?'}${b}`, linkThin: 'THIN' };
   const said = [{ from: 'user', text: `${base}/slow ${base}/gz` }];
   assert.equal((await openLink(`${base}/slow`, said, texts, { ...opts, timeoutMs: 300 })).text, 'FAIL SLOW');
   assert.match((await openLink(`${base}/gz`, said, texts, opts)).text, /^NOTE\n압축\n.*\nD \?\n\nTHIN\n본문$/);
@@ -88,16 +93,23 @@ test('reminders: local time, limits, order, cancel, restart, taken out once, dam
   const late = r.add('gpt', { at: '2026-12-20 09:30', text: ' 회의 ' }, now);
   const soon = r.add('gemini', { at: '2026-12-19T10:00', text: '약' }, now);
   assert.deepEqual([late.text, new Date(soon.at).getHours(), r.list.map((x) => x.id)], ['회의', 10, [2, 1]]);
-  for (const [bad, why] of [[{ at: '내일', text: 'x' }, 'time'], [{ at: '2026-12-19', text: 'x' }, 'time'], [{ at: '2026-12-18T19:59', text: 'x' }, 'past'], [{ at: '2028-01-01T00:00', text: 'x' }, 'far'], [{ at: '2026-12-19T10:00' }, 'text'], [undefined, 'time']]) assert.throws(() => r.add('gpt', bad, now), { message: why });
+  for (const [bad, why] of [[{ at: '내일', text: 'x' }, 'time'], [{ at: '2026-12-19', text: 'x' }, 'time'], [{ at: '2026-12-18T19:59', text: 'x' }, 'past'], [{ at: '2028-01-01T00:00', text: 'x' }, 'far'], [{ at: '2026-12-19T10:00' }, 'text'], [undefined, 'time'], [{ at: '2027-02-30T10:00', text: 'x' }, 'time'], [{ at: '2026-12-19T10:00', text: 'x'.repeat(1001) }, 'long']]) assert.throws(() => r.add('gpt', bad, now), { message: why });
   const again = new Reminders(home);
   assert.equal(again.cancel('1').text, '회의');
   assert.equal(again.cancel(1), null);
+  assert.equal(again.cancel(true), null);
   assert.equal(again.due(now).length, 0);
   assert.equal(again.due(soon.at)[0].text, '약');
   assert.equal(new Reminders(home).due(soon.at).length, 0);
   assert.equal(again.add('gpt', { at: '2026-12-19T10:00', text: 'x' }, now).id, 3);
   for (let i = again.list.length; i < 30; i++) again.add('gpt', { at: '2026-12-19T10:00', text: 'x' }, now);
   assert.throws(() => again.add('gpt', { at: '2026-12-19T10:00', text: 'x' }, now), { message: 'full' });
+  const save = again.save;
+  again.save = () => { throw new Error('EPERM'); };
+  assert.throws(() => again.cancel(3), /EPERM/);
+  assert.equal(again.list.length, 30, 'nothing changes when it cannot be saved');
+  assert.equal(again.due(soon.at).length, 30, 'due ones still go out');
+  again.save = save;
   fs.writeFileSync(path.join(home, 'data', 'reminders.json'), '{broken');
   assert.equal(new Reminders(home).list.length, 0);
   assert.ok(fs.readdirSync(path.join(home, 'data')).some((f) => f.startsWith('reminders.broken-')));

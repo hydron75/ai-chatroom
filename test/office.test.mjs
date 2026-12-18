@@ -159,3 +159,17 @@ test('pictures: placed ones only, in order, once each, with slide numbers; one s
   const word = officeText(doc('<a:blip r:embed="p"/><v:imagedata r:id="q"/>', { 'word/_rels/document2.xml.rels': rel([['p', 'media/1.jpg', 'image'], ['q', 'media/2.png', 'image']]), 'word/media/1.jpg': jpg, 'word/media/2.png': png }), { withPictures: true });
   assert.deepEqual(word.pics.list.map((p) => [p.ext, p.slide]), [['.jpg', 0], ['.png', 0]]);
 });
+
+test('pictures: a broken one does not cost the text, and a slide listed over and over is read once', () => {
+  const jpg = Buffer.from('ffd8ffe000104a46', 'hex');
+  const buf = doc(`${wp('본문')}<a:blip r:embed="p"/><a:blip r:embed="q"/>`, { 'word/_rels/document2.xml.rels': rel([['p', 'media/1.jpg', 'image'], ['q', 'media/2.jpg', 'image']]), 'word/media/1.jpg': 'BROKENBROKENBROKEN', 'word/media/2.jpg': jpg });
+  const z = zlib.deflateRawSync(Buffer.from('BROKENBROKENBROKEN'));
+  buf.fill(0xff, buf.indexOf(z), buf.indexOf(z) + z.length);
+  const r = officeText(buf, { withPictures: true });
+  assert.deepEqual([r.text, r.pics.list.length, r.pics.more], ['본문', 1, 1]);
+  const start = Date.now();
+  const many = officeText(zip({ ...root('ppt/presentation.xml'), 'ppt/presentation.xml': `<p:presentation>${'<p:sldId r:id="a"/>'.repeat(500000)}</p:presentation>`,
+    'ppt/_rels/presentation.xml.rels': rel([['a', 'slides/s1.xml']]), 'ppt/slides/s1.xml': '<p:sld><a:p><a:r><a:t>하나</a:t></a:r></a:p></p:sld>', 'ppt/slides/_rels/s1.xml.rels': rel([['i', '../media/1.jpg', 'image']]), 'ppt/media/1.jpg': jpg }), { withPictures: true });
+  assert.equal(many.text, '[slide 1]\n하나');
+  assert.ok(Date.now() - start < 3000, `${Date.now() - start} ms`);
+});
