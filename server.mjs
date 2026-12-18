@@ -79,7 +79,10 @@ function loadConfig() {
       user = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (!user || typeof user !== 'object' || Array.isArray(user)) throw new Error('top level is not an object');
     } catch (e) {
-      console.error(`[config] could not read ${file}: ${e.message}\nFix the file (or move it away to start on the defaults); not starting.`);
+      // The parser's own message can quote config values, so only its position is printed.
+      const where = String(e.message).match(/position \d+(?: \(line \d+ column \d+\))?/)?.[0];
+      const why = e instanceof SyntaxError ? `invalid JSON${where ? ` at ${where}` : ''}` : e.message;
+      console.error(`[config] could not read ${file}: ${why}\nFix the file (or move it away to start on the defaults); not starting.`);
       process.exit(1);
     }
   }
@@ -175,6 +178,7 @@ function saveSoon() {
 }
 
 const isActive = (id) => room.enabled[id] && avail[id];
+const cancelled = (a) => !room.running || !isActive(a.id); // [fork] room stopped or member removed mid-turn
 const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep']); // [fork]
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -637,6 +641,7 @@ async function askRouted(a, reason, openFile, deep) {
   try {
     return { act: await ask(a, reason, openFile, deep), deep };
   } catch (e) {
+    if (cancelled(a)) throw e; // [fork] no fallback call for a cancelled turn
     const msg = String(e.message || e);
     store.log(a.id, `route BOOST failed -> default ${defaultLabel(a.id)}: ${msg.slice(0, 200)}`);
     console.log(`[route] ${a.id} boost failed, falling back to ${defaultLabel(a.id)}`);
@@ -766,7 +771,7 @@ async function runTurn(a) {
         }
         // [fork] A PDF the API refuses (or is too slow on): say so instead of dropping it silently.
         r = await askRouted(a, 'open', opened, deep).catch((e) => {
-          if (!opened.pdf) throw e;
+          if (!opened.pdf || cancelled(a)) throw e;
           store.log(a.id, `open pdf failed: ${e.message}`);
           return askRouted(a, 'open', { rel: f.rel, text: tx().pdfFailed }, deep);
         });
@@ -781,7 +786,7 @@ async function runTurn(a) {
     a.fails = 0;
     a.lastError = '';
   } catch (e) {
-    if (!room.running || !isActive(a.id)) { // [fork] cancelled by stopping the room or removing the member
+    if (cancelled(a)) { // [fork] cancelled by stopping the room or removing the member
       store.log(a.id, `turn cancelled: ${String(e.message || e).slice(0, 200)}`);
     } else {
       a.fails++;

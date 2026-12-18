@@ -58,7 +58,7 @@ test('abortApi cancels only the tagged in-flight request and reports it as cance
 test('a config.json that cannot be parsed stops the server instead of starting on the defaults', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'room-cfg-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const [name, text] of [['comma.json', '{"agents": {"claude": {"auth": "api",}}}'], ['array.json', '[]']]) {
+  for (const [name, text] of [['comma.json', '{"agents": {"claude": {"auth": "api",}}}'], ['array.json', '[]'], ['value.json', '{"userName": SECRETVALUE}']]) {
     const file = path.join(dir, name);
     fs.writeFileSync(file, text);
     const env = { ...process.env, CHATROOM_CONFIG: file, CHATROOM_HOME: dir, PORT: '0' };
@@ -66,5 +66,6 @@ test('a config.json that cannot be parsed stops the server instead of starting o
     const r = spawnSync(process.execPath, ['server.mjs'], { cwd: ROOT, env, encoding: 'utf8', timeout: 15000, windowsHide: true });
     assert.equal(r.status, 1, `${name}: exit code (stderr: ${r.stderr})`);
     assert.match(r.stderr, /\[config\] could not read/);
+    assert.doesNotMatch(r.stderr, /SECRETVALUE/, 'config values never echoed');
   }
 });
