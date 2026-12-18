@@ -262,6 +262,11 @@ test('usage: API credit with granted amounts gives one bar; synthetic values onl
   assert.match(s.plan, /^\$25\.00 left · first expiry /);
 });
 
+test('usage: an empty bucket without a granted amount does not hide the bar', () => {
+  const s = apiCreditSnapshot('Claude', cache([{ kind: 0, currency: 'USD', remainingAmount: 0, grantedAmount: null }, { kind: 1, currency: 'USD', remainingAmount: 75, grantedAmount: 100 }]), NOW);
+  assert.deepEqual(s.windows, [{ id: 'credit', label: 'API credit', usedPct: 25, resetsAt: null }]);
+});
+
 test('usage: purchased credit without a granted amount shows the balance line and no bar', () => {
   const s = apiCreditSnapshot('Claude', cache([{ kind: 0, currency: 'USD', remainingAmount: 12.5, grantedAmount: null }]), NOW);
   assert.deepEqual(s.windows, []);
