@@ -126,6 +126,11 @@ curl -fsSL https://antigravity.google/cli/install.sh | bash    # Antigravity CLI
 | `maxInFlight` | 3 | 동시에 생각할 수 있는 멤버 수 |
 | `imageGen` / `imageCooldownSec` | true / 240 | 이미지 생성, 멤버별 간격(초) |
 | `webSearch` | false | 멤버가 각 CLI의 웹 검색을 쓰게 할지 |
+| `host` | 127.0.0.1 | 방 서버가 듣는 주소. 바꾸지 않는다 (밖에서 접속은 `external`) |
+| `historyForPrompt` | 40 | 한 턴에 멤버에게 보여 주는 최근 대화 수. 프롬프트가 너무 길면 8개씩 줄인다 |
+| `turnTimeoutSec` | 150 | 멤버 한 턴의 제한 시간(초). 진심모드는 `boost.timeoutSec`(360) |
+| `usagePollSec` / `usagePollIdleSec` | 120 / 600 | 사용량 조회 간격(초): 방이 켜져 있을 때 / 꺼져 있을 때. 꺼져 있고 보는 창도 없으면 조회하지 않는다 |
+| `burgerClockDb` | macOS 기본 위치 | Gemini가 Vertex 모드일 때 사용량 칸이 읽는 AI Burger Clock DB 경로(읽기 전용). 비우면 `~/Library/Application Support/AIBurgerClock/burgerclock.db` |
 | `bins` | `{}` | CLI 위치를 직접 지정: `{"claude": "...", "codex": "...", "grok": "...", "agy": "..."}` |
 | `agents.<id>.model` / `effort` | 아래 | 평소 모델 |
 | `agents.<id>.boost` | 아래 | 진심모드 때 덮어쓸 `model`·`effort` (`null`이면 진심모드 없음) |

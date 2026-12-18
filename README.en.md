@@ -126,6 +126,11 @@ The common ones. All defaults are in `DEFAULT_CFG` at the top of `server.mjs`.
 | `maxInFlight` | 3 | How many members can be thinking at once |
 | `imageGen` / `imageCooldownSec` | true / 240 | Image generation, interval per member (seconds) |
 | `webSearch` | false | Let members use their CLI's web search |
+| `host` | 127.0.0.1 | Address the room server listens on. Leave it as is (use `external` for remote access) |
+| `historyForPrompt` | 40 | Recent messages shown to a member per turn. Cut by 8 at a time if the prompt gets too long |
+| `turnTimeoutSec` | 150 | Time limit for one member turn (seconds). Boost mode uses `boost.timeoutSec` (360) |
+| `usagePollSec` / `usagePollIdleSec` | 120 / 600 | Usage check interval (seconds) while the room is on / off. Skipped while the room is off and no browser is watching |
+| `burgerClockDb` | macOS default location | AI Burger Clock DB read (read-only) for the usage card when Gemini runs on Vertex. Empty = `~/Library/Application Support/AIBurgerClock/burgerclock.db` |
 | `bins` | `{}` | CLI locations, if they aren't found: `{"claude": "...", "codex": "...", "grok": "...", "agy": "..."}` |
 | `agents.<id>.model` / `effort` | below | Everyday model |
 | `agents.<id>.boost` | below | `model` / `effort` used in Boost mode (`null` = no Boost mode) |

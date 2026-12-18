@@ -127,6 +127,11 @@ curl -fsSL https://antigravity.google/cli/install.sh | bash    # Antigravity CLI
 | `maxInFlight` | 3 | 同時に考えられるメンバーの数 |
 | `imageGen` / `imageCooldownSec` | true / 240 | 画像生成、メンバーごとの間隔(秒) |
 | `webSearch` | false | メンバーに各CLIのWeb検索を使わせるか |
+| `host` | 127.0.0.1 | ルームのサーバーが待ち受けるアドレス。変えません(外部アクセスは `external`) |
+| `historyForPrompt` | 40 | 1ターンでメンバーに見せる最近の会話の数。プロンプトが長すぎると8件ずつ減らします |
+| `turnTimeoutSec` | 150 | メンバー1ターンの制限時間(秒)。本気モードは `boost.timeoutSec`(360) |
+| `usagePollSec` / `usagePollIdleSec` | 120 / 600 | 使用量の確認間隔(秒):ルームがオンのとき / オフのとき。オフで見ている画面もなければ確認しません |
+| `burgerClockDb` | macOSの既定の場所 | GeminiがVertexモードのとき使用量欄が読むAI Burger Clock DBのパス(読み取り専用)。空なら `~/Library/Application Support/AIBurgerClock/burgerclock.db` |
 | `bins` | `{}` | CLIの場所を直接指定: `{"claude": "...", "codex": "...", "grok": "...", "agy": "..."}` |
 | `agents.<id>.model` / `effort` | 下を参照 | 普段のモデル |
 | `agents.<id>.boost` | 下を参照 | 本気モードで上書きする `model`・`effort`(`null` なら本気モードなし) |

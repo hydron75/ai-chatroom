@@ -1,4 +1,4 @@
-// [fork] Automated checks for repository-wide invariants (i18n parity, secret ignores, agent test entrypoint, memo hygiene, imageGen access).
+// [fork] Automated checks for repository-wide invariants (i18n parity, secret ignores, agent test entrypoint, memo hygiene, imageGen access, README settings keys).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -138,4 +138,25 @@ test('image generation switches are read only through canGenerateImage', () => {
     for (const m of src.matchAll(/\bcfg\??\.(?:agents(?:\??\.\w+|(?:\?\.)?\[[^\]]+\])\??\.)?imageGen\b/g)) found.push(`${rel}: ${m[0]}`);
   }
   assert.deepEqual(found, [], 'Use canGenerateImage(id, cfg) instead of reading cfg.imageGen / cfg.agents.*.imageGen directly');
+});
+
+test('README settings tables (ko, en, ja) list every DEFAULT_CFG key and cfg.burgerClockDb', () => {
+  const server = read('server.mjs');
+  const block = server.match(/^const DEFAULT_CFG = \{\n([\s\S]*?)^\};/m);
+  assert.ok(block, 'DEFAULT_CFG not found in server.mjs');
+  const keys = [...block[1].matchAll(/^ {2}([A-Za-z_]\w*):/gm)].map((m) => m[1]);
+  assert.ok(keys.length >= 10, `too few DEFAULT_CFG keys parsed: ${keys}`);
+  assert.match(server, /cfg\.burgerClockDb\b/, 'server.mjs no longer reads cfg.burgerClockDb; update this test');
+  keys.push('burgerClockDb');
+
+  for (const rel of ['README.md', 'README.en.md', 'README.ja.md']) {
+    const documented = new Set();
+    for (const line of read(rel).split('\n')) {
+      if (!line.startsWith('| `')) continue;
+      const firstCell = line.split('|')[1];
+      for (const m of firstCell.matchAll(/`([A-Za-z_]\w*)/g)) documented.add(m[1]);
+    }
+    const missing = keys.filter((k) => !documented.has(k));
+    assert.deepEqual(missing, [], `${rel} settings table is missing: ${missing.join(', ')}`);
+  }
 });
