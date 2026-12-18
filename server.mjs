@@ -956,8 +956,9 @@ async function perform(a, act, snapshot, reason, meta = {}) {
 
 // [fork] Tell the room and the open viewers what an undo changed.
 function showUndo(by, r) {
-  if (r.custom) broadcast('worldblocks', world.custom);
+  // Blocks before definitions: the viewer must still know a removed block glowed.
   if (r.changes.length) broadcast('world', { by, changes: r.changes });
+  if (r.custom) broadcast('worldblocks', world.custom);
   if (r.signs) broadcast('signs', world.signs);
   if (r.changes.length) broadcast('avatars', world.avatarView());
   post({ from: 'system', kind: 'world', by, text: `↩️ ${name(by)} ${r.text}` });

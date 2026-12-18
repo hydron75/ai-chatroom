@@ -574,7 +574,7 @@ function renderSigns() {
 
 // ---------- [fork] just-changed cells: a fading outline in the builder's color ----------
 const FLASH_MS = 6000;
-const FLASH_MAX = 2000; // boxes per build
+const FLASH_MAX = 12000; // boxes per build (a turn can't change more)
 const FLASH_OPACITY = 0.85;
 const flashFrame = canvasTexture(16, 16, (g) => { g.fillStyle = '#fff'; g.fillRect(0, 0, 16, 16); g.clearRect(1, 1, 14, 14); });
 const flashGeo = new THREE.BoxGeometry(1.06, 1.06, 1.06);

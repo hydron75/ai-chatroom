@@ -117,3 +117,37 @@ test('operations past 60 are reported, and results say new / replaced / removed 
   turn(w, 'gpt', [{ op: 'fill', from: [0, 1, 0], to: [1, 1, 1], block: 'brick' }, at(5, 1, 0), { op: 'remove', at: [6, 1, 0] }]);
   assert.match(w.log.at(-1).text, /^2칸 새로 놓음, 2칸 덮어씀, 1칸 지움, 1칸 그대로 \(/);
 });
+
+test('a build and an undo are on disk at once; a failed save neither throws nor loses the world', () => {
+  const d = home();
+  const w = new World(d, IDS);
+  turn(w, 'claude', [at(1, 1, 1)]);
+  assert.equal(new World(d, IDS).blocks.size, 1);
+  w.undo('claude');
+  assert.equal(new World(d, IDS).blocks.size, 0);
+  const write = w.write;
+  w.write = () => { throw new Error('EBUSY'); };
+  turn(w, 'claude', [at(2, 1, 1)]);
+  w.write = write;
+  w.flush();
+  assert.equal(new World(d, IDS).blocks.size, 1);
+});
+
+test('undo never brings back a block whose definition is gone', () => {
+  const w = new World(home(), IDS);
+  turn(w, 'claude', [{ op: 'place', at: [1, 1, 1], block: 'moss' }], DEF);
+  const b = turn(w, 'gpt', [{ op: 'place', at: [1, 1, 1], block: 'brick' }]).batch;
+  w.undo('claude');
+  assert.equal(w.custom.moss, undefined);
+  w.undo('user', b.seq);
+  assert.equal(w.blocks.get('1,1,1'), 'brick');
+});
+
+test('a build that changes nothing says so, and the history file stays bounded', () => {
+  const d = home();
+  const w = new World(d, IDS);
+  turn(w, 'claude', [at(1, 1, 1)]);
+  assert.deepEqual(turn(w, 'gpt', [at(1, 1, 1)]).notes, ['1칸 그대로']);
+  for (let i = 0; i < 700; i++) turn(w, 'gpt', [{ op: 'place', at: [2, 1, 2], block: i % 2 ? 'brick' : 'stone' }]);
+  assert.ok(fs.readFileSync(path.join(d, 'data', 'world-history.jsonl'), 'utf8').split('\n').length < 610);
+});
