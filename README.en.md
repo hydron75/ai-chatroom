@@ -239,6 +239,7 @@ Handy for running several rooms side by side or for testing.
 | `lib/store.mjs` | Chat history, room state, notes, Workspace |
 | `lib/usage.mjs` | Remaining quota for each CLI (no model calls) |
 | `lib/world.mjs`, `lib/worldshot.mjs`, `public/world.html` | Build World and its screenshots |
+| `lib/world-history.mjs` | Build history and undo |
 | `lib/external.mjs`, `set-password.mjs` | Remote access |
 | `lib/dev.mjs`, `dev-bridge/` | Dev bridge |
 | `public/` | Web UI (`public/i18n.js` holds the UI strings) |

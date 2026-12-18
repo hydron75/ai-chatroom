@@ -884,6 +884,16 @@ async function perform(a, act, snapshot, reason, meta = {}) {
   // Building world: blocks first, then where the member stands (by default next to what it
   // just built, so the viewer shows who is working where).
   let moved = false;
+  // [fork] "build_undo": take back this member's last build (before building anything new).
+  if (act.build_undo) {
+    try {
+      showUndo(id, world.undo(id));
+      visible = true;
+    } catch (e) {
+      post({ from: 'system', kind: 'error', by: id, text: tx().buildNotes(id, e.message) });
+    }
+  }
+  world.begin(id); // [fork] this turn's building is one batch in the history
   // New blocks first, so the same turn can build with them.
   for (const def of (Array.isArray(act.block_define) ? act.block_define : act.block_define ? [act.block_define] : []).slice(0, 4)) {
     try {
@@ -909,6 +919,7 @@ async function perform(a, act, snapshot, reason, meta = {}) {
     }
     if (r.notes.length) post({ from: 'system', kind: 'error', by: id, text: tx().buildNotes(id, r.notes.slice(0, 3).join(' / ')) });
   }
+  world.commit(); // [fork]
   if (act.move) moved = world.move(id, act.move) || moved;
   if (moved) broadcast('avatars', world.avatarView());
 
@@ -941,6 +952,16 @@ async function perform(a, act, snapshot, reason, meta = {}) {
     }
   }
   return visible;
+}
+
+// [fork] Tell the room and the open viewers what an undo changed.
+function showUndo(by, r) {
+  // Blocks before definitions: the viewer must still know a removed block glowed.
+  if (r.changes.length) broadcast('world', { by, changes: r.changes });
+  if (r.custom) broadcast('worldblocks', world.custom);
+  if (r.signs) broadcast('signs', world.signs);
+  if (r.changes.length) broadcast('avatars', world.avatarView());
+  post({ from: 'system', kind: 'world', by, text: `↩️ ${name(by)} ${r.text}` });
 }
 
 // ---- stickers: images under stickers/ in the workspace, shown small with no bubble ----
@@ -1274,6 +1295,9 @@ async function handleApi(req, res, url) {
   if (req.method === 'GET' && p === '/api/world') {
     return sendJson(res, 200, world.view());
   }
+  if (req.method === 'GET' && p === '/api/world/history') { // [fork] newest first, for the viewer's undo list
+    return sendJson(res, 200, world.recentBuilds(30));
+  }
   if (req.method === 'GET' && p === '/api/notes') {
     return sendJson(res, 200, Object.fromEntries(AI_IDS.map((id) => [id, store.readNote(id)])));
   }
@@ -1363,6 +1387,16 @@ async function handleApi(req, res, url) {
     const fresh = Date.now() - usage.lastPoll < 15000;
     if (!usage.polling && !fresh) usage.pollAll();
     return sendJson(res, 200, { ok: true, polling: true });
+  }
+  if (p === '/api/world/undo') { // [fork] the owner can take back anyone's build
+    if (!Number.isInteger(body.seq)) return sendJson(res, 400, { error: 'seq' });
+    try {
+      const r = world.undo('user', body.seq);
+      showUndo('user', r);
+      return sendJson(res, 200, { ok: true, text: r.text });
+    } catch (e) {
+      return sendJson(res, 409, { error: e.message });
+    }
   }
   if (p === '/api/member') {
     if (AI_IDS.includes(body.id) && typeof body.enabled === 'boolean') {
@@ -1567,6 +1601,7 @@ function shutdown() {
   killAll();
   for (const id of AI_IDS) store.state.seen[id] = agents[id].seen;
   store.saveState();
+  world.flush(); // [fork] a build from the last 400 ms
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
