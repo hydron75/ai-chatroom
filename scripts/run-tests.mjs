@@ -31,7 +31,7 @@ if (!files.length) {
 }
 
 const env = { ...process.env };
-for (const key of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'NODE_OPTIONS']) delete env[key];
+for (const key of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY', 'NODE_OPTIONS']) delete env[key];
 
 const r = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], {
   cwd: ROOT,

@@ -1185,7 +1185,8 @@ function usageCard(id) {
     card.append(e);
   }
   const ws = u.windows || [];
-  if (!ws.length && u.ok !== false) card.append(el('div', 'u-empty', esc(t('usage.loading'))));
+  // [fork] A card checked with no bars (API balance line only) is not "loading".
+  if (!ws.length && u.ok !== false && !u.at) card.append(el('div', 'u-empty', esc(t('usage.loading'))));
   for (const w of ws) card.append(windowBlock(w));
   const foot = el('div', 'u-foot');
   foot.textContent = t('usage.calls30', { n: u.calls30 ?? 0 }) + (m?.boostModel ? ` · ${t('usage.boostModel', { model: m.boostModel })}` : '');

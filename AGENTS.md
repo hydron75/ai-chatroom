@@ -9,7 +9,7 @@ Shared working rules for all AI coding agents in this repository (ChatGPT Codex 
   ```bash
   node scripts/run-tests.mjs
   ```
-  This unsets `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and `NODE_OPTIONS` in JavaScript and runs `test/*.test.mjs` with `--test-concurrency=1` (works identically in bash, zsh, PowerShell, and cmd on Node 22+). Pass `--checks` to include `checks/*.check.mjs`.
+  This unsets `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, and `NODE_OPTIONS` in JavaScript and runs `test/*.test.mjs` with `--test-concurrency=1` (works identically in bash, zsh, PowerShell, and cmd on Node 22+). Pass `--checks` to include `checks/*.check.mjs`.
 - Never use `env -u ... node --test test/` in scripts or docs: `env -u` fails on Windows and bare directory arguments fail on Node 22.
 
 ## Fork & Cross-Platform Rules

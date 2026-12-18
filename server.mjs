@@ -13,6 +13,7 @@ import { Adapters, killAll } from './lib/agents.mjs';
 import { UsageMonitor } from './lib/usage.mjs';
 import { usagePollDue } from './lib/usage-gate.mjs'; // [fork]
 import { readVertexTrial } from './lib/burger-credits.mjs'; // [fork]
+import { readApiCredit, spendSnapshot } from './lib/api-usage.mjs'; // [fork]
 import { buildBrief, buildTurn, parseAction, modelLabel } from './lib/prompt.mjs';
 import { Router } from './lib/router.mjs';
 import { AI_IDS, MEMBERS, DEV, displayName, mentions, atMentions, withJosa, canGenerateImage } from './lib/members.mjs';
@@ -1380,6 +1381,12 @@ const usage = new UsageMonitor(HOME_DIR, adapters.bins, {
   skipGemini: adapters.geminiApiKeyMode() || adapters.geminiApiMode(), // [fork]
   // [fork] Vertex trial credit from AI Burger Clock's DB (read-only); cfg.burgerClockDb overrides the path.
   geminiCredits: adapters.geminiApiMode() && cfg.agents.gemini?.vertex ? () => readVertexTrial(cfg.burgerClockDb || undefined) : null,
+  // [fork] auth "api": Claude / ChatGPT credit from AI Burger Clock's cache, Grok from the room's own xAI cost tally.
+  overrides: Object.fromEntries([
+    adapters.apiMode('claude') && ['claude', () => readApiCredit('claude', cfg.burgerClockDb || undefined)],
+    adapters.apiMode('gpt') && ['gpt', () => readApiCredit('gpt', cfg.burgerClockDb || undefined)],
+    adapters.apiMode('grok') && ['grok', async () => spendSnapshot(HOME_DIR, 'grok')],
+  ].filter(Boolean)),
 });
 function usageView() {
   const v = usage.view();
