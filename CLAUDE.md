@@ -68,12 +68,12 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 ## Gemini 규칙 (`[fork]`, 상세·이력은 [docs/GEMINI.md](docs/GEMINI.md))
 
 - `config.json`의 `agents.gemini.auth = "api"`이면 `lib/gemini-api.mjs`가 Gemini API를 직접 부른다. agy는 쓰지 않는다. 외부 패키지 없음.
-- 현재 값: `model: "gemini-4-hydrogen"`, `effort: "medium"`, `boost: { model: "gemini-4-neon", effort: "high" }`, `imageModel: "gemini-nano-banana-3"`(2026-12-18, Vertex). 별칭(`-latest`)은 쓰지 않고 고정 이름만 쓴다.
+- 현재 값: `model: "gemini-helium"`, `effort: "medium"`, `boost: { model: "gemini-4-neon", effort: "high" }`, `imageModel: "gemini-nano-banana-3"`(2026-12-19, Vertex). PDF는 Vertex에 `documentMetadata.contentLayers: ["PAGE_IMAGE","PAGE_TEXT"]`로 보낸다(상세 GEMINI.md). 별칭(`-latest`)은 쓰지 않고 고정 이름만 쓴다.
 - **`store: false`는 코드에 고정돼 있고 빼면 안 된다.** Interactions API는 기본값이 서버 저장(`store=true`, 유료 등급 55일 보관)이라, 빼면 방 대화와 방장이 올린 사진이 Google 쪽에 남는다. `store:false`이면 아무것도 저장되지 않고 상호작용 ID도 오지 않는다.
 - 키는 `.env`의 `GEMINI_API_KEY=...`. 요청 헤더(`x-goog-api-key`)로만 보내고 로그·오류 문구·커밋에 남기지 않는다(오류 문구에서 키 값을 지운다).
 - 키가 없거나 틀리면 호출이 실패할 뿐 agy·구독 로그인으로 넘어가지 않는다. 이 성질을 깨는 수정은 하지 않는다.
 - **Vertex(2026-12-05):** `agents.gemini.vertex`가 있으면 대화 턴만 Vertex `generateContent`(global)로 보낸다. **결제 계정을 유료로 업그레이드하지 않는다**(무료 체험 크레딧을 Vertex Gemini에 못 쓰게 됨). ADC 토큰을 못 얻으면 실패할 뿐 키 경로로 넘어가지 않는다.
-- 리전은 반드시 `global`(us-central1은 2026-12-05 테스트에서 전부 404). 모델은 Vertex에서 200이 확인된 이름만 쓴다: gemini-4-argon·carbon·hydrogen·neon, gemini-3.8/3.7/3.5-flash, 3.5-flash-lite, 3.1-pro-preview, 3.1-flash-lite, 3-flash-preview.
+- 리전은 반드시 `global`(us-central1은 2026-12-05 테스트에서 전부 404). 모델은 Vertex에서 200이 확인된 이름만 쓴다: gemini-helium, gemini-4-argon·carbon·hydrogen·neon, gemini-3.8/3.7/3.5-flash, 3.5-flash-lite, 3.1-pro-preview, 3.1-flash-lite, 3-flash-preview.
 - 그림도 `vertex`가 있으면 Vertex(global, `gemini-nano-banana-3`)로 그린다. 2026-12-18부터 `agents.gemini.imageGen: true`.
 - 사용량 칸(2026-12-18): Vertex 모드에서는 agy `/usage` 대신 AI Burger Clock DB(`~/Library/Application Support/AIBurgerClock/burgerclock.db`)의 Google 크레딧 캐시에서 Welcome credit(Vertex 체험)만 읽기 전용으로 읽는다(`lib/burger-credits.mjs`, 경로는 `config.json`의 `burgerClockDb`로 바꿀 수 있음). 버거클락 값이 3시간보다 오래되면 오류로 표시한다.
 - 단가, 기능 상세, 되돌리기 절차, upstream 병합 때 확인할 수정 위치는 [docs/GEMINI.md](docs/GEMINI.md)에 있다.

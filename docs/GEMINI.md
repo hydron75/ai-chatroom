@@ -8,7 +8,7 @@
 (처음 agy를 구독 로그인으로 쓰지 않게 한 이유: Antigravity FAQ가 `agy -p`를 서드파티 앱에 감싸 일반 요금제로 쓰는 것을 미지원으로 명시하고, 위반 시 계정 정지 사례가 있음.)
 
 - `config.json`의 `agents.gemini.auth = "api"`이면 `lib/gemini-api.mjs`가 Gemini API의 Interactions API(`POST /v1beta/interactions`, Google 권장 방식)를 내장 `fetch`로 직접 부른다. 예전 `generateContent`도 지원되지만 Google이 legacy로 분류한다. agy는 쓰지 않는다. 외부 패키지 없음.
-- 현재 값: `model: "gemini-4-hydrogen"`, `effort: "medium"`, `boost: { model: "gemini-4-neon", effort: "high" }`, `imageModel: "gemini-nano-banana-3"`(2026-12-18, Vertex). 별칭(`-latest`)은 쓰지 않고 고정 이름만 쓴다.
+- 현재 값: `model: "gemini-helium"`, `effort: "medium"`, `boost: { model: "gemini-4-neon", effort: "high" }`, `imageModel: "gemini-nano-banana-3"`(2026-12-19, Vertex). PDF는 Vertex에 `documentMetadata.contentLayers: ["PAGE_IMAGE","PAGE_TEXT"]`로 보낸다(Helium 기본값은 이미지만 읽어 작은 글씨를 틀림). 별칭(`-latest`)은 쓰지 않고 고정 이름만 쓴다.
 - **`store: false`는 코드에 고정돼 있고 빼면 안 된다.** Interactions API는 기본값이 서버 저장(`store=true`, 유료 등급 55일 보관)이라, 빼면 방 대화와 방장이 올린 사진이 Google 쪽에 남는다. `store:false`이면 아무것도 저장되지 않고 상호작용 ID도 오지 않는다.
 - 추론 수준: effort가 `generation_config.thinking_level`로 간다(low/medium/high, hydrogen·neon은 xhigh). `gemini-3.8-flash`와 gemini-4 계열은 minimal 불가. 모델 ID 목록은 `GET /v1beta/models`(키 필요)로 확인한다. agy의 `-medium` 같은 접미사는 API 이름이 아니다.
 - 키는 `.env`의 `GEMINI_API_KEY=...`. 요청 헤더(`x-goog-api-key`)로만 보내고 로그·오류 문구·커밋에 남기지 않는다(오류 문구에서 키 값을 지운다).
@@ -25,7 +25,7 @@
 - 목적: 대화 턴 요금을 AI Studio 키(Developer Program 월 크레딧) 대신 GCP 프로젝트(ID는 Mac `config.json`의 `agents.gemini.vertex`에만 둠)의 무료 체험 크레딧으로 낸다. **결제 계정을 유료로 업그레이드하면 이 크레딧을 Vertex Gemini에 못 쓰게 되므로 업그레이드하지 않는다.**
 - `config.json`의 `agents.gemini`에 `vertex: { project, location: "global", gcloud: "/opt/homebrew/bin/gcloud" }`가 있으면(그리고 `auth: "api"`) 대화 턴만 Vertex `generateContent`(global 엔드포인트)로 보낸다. Vertex Interactions API는 실험 단계이고 모델 지원이 일부라 쓰지 않는다. generateContent는 요청을 저장하지 않는다.
 - 인증은 ADC 토큰(`gcloud auth application-default print-access-token`)을 `Authorization` 헤더로만 보내고 45분 캐시한다. 토큰을 못 얻으면 실패할 뿐 키 경로로 넘어가지 않는다.
-- 리전은 반드시 `global`(us-central1은 2026-12-05 테스트에서 전부 404). 모델은 Vertex에서 200이 확인된 이름만 쓴다: gemini-4-argon·carbon·hydrogen·neon, gemini-3.8/3.7/3.5-flash, 3.5-flash-lite, 3.1-pro-preview, 3.1-flash-lite, 3-flash-preview.
+- 리전은 반드시 `global`(us-central1은 2026-12-05 테스트에서 전부 404). 모델은 Vertex에서 200이 확인된 이름만 쓴다: gemini-helium, gemini-4-argon·carbon·hydrogen·neon, gemini-3.8/3.7/3.5-flash, 3.5-flash-lite, 3.1-pro-preview, 3.1-flash-lite, 3-flash-preview.
 - 그림(`imageModel`)도 `vertex`가 있으면 Vertex `generateContent`(같은 ADC 토큰, `responseModalities: [TEXT, IMAGE]`)로 보낸다(2026-12-18). `gemini-nano-banana-3`이 global에서 200·이미지 반환 확인. `vertex`가 없을 때만 `.env`의 `GEMINI_API_KEY`(AI Studio) 경로를 쓰고, 토큰이 없으면 키 경로로 넘어가지 않는다. 테스트: `test/gemini-vertex-image.test.mjs`.
 - 2026-12-05부터 `agents.gemini.imageGen: false`로 Gemini의 그림 생성을 껐다(그림은 GPT가 Codex CLI로, `gpt-6-luna`). 멤버별 끄기는 `server.mjs`(멤버 상태, 이미지 액션)와 `lib/prompt.mjs`(브리프)의 `[fork]` 줄. Gemini는 그림 요청을 받으면 SVG로 그린다. 다시 켜려면 이 항목을 지우고 서버 재시작. 2026-12-18에 Vertex 그림 경로(`gemini-nano-banana-3`)를 만들고 `imageGen: true`로 다시 켰다.
 - 되돌리기: `vertex` 항목을 지우고 서버 재시작. 테스트: `test/gemini-vertex.test.mjs`.
