@@ -25,7 +25,7 @@ import { ExternalGate } from './lib/external.mjs';
 import { World } from './lib/world.mjs';
 import { shootWorld } from './lib/worldshot.mjs';
 import { isLocalHost } from './lib/local-host.mjs'; // [fork]
-import { formatUsageLog } from './lib/gemini-api.mjs'; // [fork]
+import { formatUsageLog, withApiTag, abortApi } from './lib/gemini-api.mjs'; // [fork]
 import { weakEtag, shouldGzip, sendValidated } from './lib/static-cache.mjs'; // [fork]
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -72,7 +72,20 @@ const DEFAULT_CFG = {
 function loadConfig() {
   let user = {};
   const file = process.env.CHATROOM_CONFIG ? path.resolve(process.env.CHATROOM_CONFIG) : path.join(ROOT, 'config.json');
-  try { user = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* defaults */ }
+  // [fork] A config.json that exists but can't be read must stop the server: starting on the
+  // defaults would quietly switch every member back to CLI logins and default models.
+  if (fs.existsSync(file)) {
+    try {
+      user = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!user || typeof user !== 'object' || Array.isArray(user)) throw new Error('top level is not an object');
+    } catch (e) {
+      // The parser's own message can quote config values, so only its position is printed.
+      const where = String(e.message).match(/position \d+(?: \(line \d+ column \d+\))?/)?.[0];
+      const why = e instanceof SyntaxError ? `invalid JSON${where ? ` at ${where}` : ''}` : e.message;
+      console.error(`[config] could not read ${file}: ${why}\nFix the file (or move it away to start on the defaults); not starting.`);
+      process.exit(1);
+    }
+  }
   const cfg = { ...DEFAULT_CFG, ...user, agents: {} };
   cfg.boost = { ...DEFAULT_CFG.boost, ...(user.boost || {}) };
   cfg.dev = { ...DEFAULT_CFG.dev, ...(user.dev || {}) };
@@ -165,6 +178,8 @@ function saveSoon() {
 }
 
 const isActive = (id) => room.enabled[id] && avail[id];
+const cancelled = (a) => !room.running || !isActive(a.id); // [fork] room stopped or member removed mid-turn
+const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep']); // [fork]
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const name = (id) => displayName(id, cfg.userName);
@@ -466,7 +481,9 @@ function tick() {
     const a = agents[id];
     if (!isActive(id) || a.busy || now < a.offlineUntil) continue;
 
-    const fresh = store.after(a.seen).filter((m) => m.from !== id);
+    // [fork] Room notices (boost on, file saved, joined, building, drawing…) don't wake anyone
+    // on their own; they still show up in the next turn's history.
+    const fresh = store.after(a.seen).filter((m) => m.from !== id && !(m.from === 'system' && QUIET_KINDS.has(m.kind)));
     if (chain && !fresh.some((m) => m.from === 'user')) {
       a.wakeAt = null;
       continue;
@@ -624,6 +641,7 @@ async function askRouted(a, reason, openFile, deep) {
   try {
     return { act: await ask(a, reason, openFile, deep), deep };
   } catch (e) {
+    if (cancelled(a)) throw e; // [fork] no fallback call for a cancelled turn
     const msg = String(e.message || e);
     store.log(a.id, `route BOOST failed -> default ${defaultLabel(a.id)}: ${msg.slice(0, 200)}`);
     console.log(`[route] ${a.id} boost failed, falling back to ${defaultLabel(a.id)}`);
@@ -664,12 +682,13 @@ async function ask(a, reason, openFile, deep = null) {
   a.callTimes.push(now);
   pushRoom();
   pushUsageSoon();
-  const res = await adapters.chat(a.id, brief, turn, { boost: !!deep, images });
+  const res = await withApiTag(a.id, () => adapters.chat(a.id, brief, turn, { boost: !!deep, images })); // [fork] cancellable
   a.lastMs = res.ms;
   store.log(a.id, `turn reason=${reason} model=${deep ? `${boostLabel(a.id)} BOOST` : defaultLabel(a.id)}${images.length ? ` images=${images.length}` : ''} ms=${res.ms} ok=${res.ok}${formatUsageLog(res.usage)}\n${res.text.slice(0, 4000)}${res.detail ? `\nDETAIL ${res.detail}` : ''}`);
   if (!res.ok) throw new Error(res.detail || 'empty reply');
   const act = parseAction(res.text);
   if (!act) store.log(a.id, 'could not parse a JSON action');
+  else if (act.plain) store.log(a.id, 'no JSON action; posting the plain reply as messages'); // [fork]
   return act;
 }
 
@@ -752,7 +771,7 @@ async function runTurn(a) {
         }
         // [fork] A PDF the API refuses (or is too slow on): say so instead of dropping it silently.
         r = await askRouted(a, 'open', opened, deep).catch((e) => {
-          if (!opened.pdf) throw e;
+          if (!opened.pdf || cancelled(a)) throw e;
           store.log(a.id, `open pdf failed: ${e.message}`);
           return askRouted(a, 'open', { rel: f.rel, text: tx().pdfFailed }, deep);
         });
@@ -763,15 +782,19 @@ async function runTurn(a) {
       }
     }
     // A boosted answer took a while; don't throw it away as stale.
-    if (act && room.running) spoke = (await perform(a, act, snapshot, deep ? 'urgent' : reason, turnMeta(a, deep))) || spoke;
+    if (act && room.running && isActive(a.id)) spoke = (await perform(a, act, snapshot, deep ? 'urgent' : reason, turnMeta(a, deep))) || spoke;
     a.fails = 0;
     a.lastError = '';
   } catch (e) {
-    a.fails++;
-    a.lastError = String(e.message || e).slice(0, 300);
-    store.log(a.id, `ERROR ${a.lastError}`);
-    // back off: 20s, 40s, 80s … up to 5 min
-    a.offlineUntil = Date.now() + Math.min(20000 * 2 ** (a.fails - 1), 300000);
+    if (cancelled(a)) { // [fork] cancelled by stopping the room or removing the member
+      store.log(a.id, `turn cancelled: ${String(e.message || e).slice(0, 200)}`);
+    } else {
+      a.fails++;
+      a.lastError = String(e.message || e).slice(0, 300);
+      store.log(a.id, `ERROR ${a.lastError}`);
+      // back off: 20s, 40s, 80s … up to 5 min
+      a.offlineUntil = Date.now() + Math.min(20000 * 2 ** (a.fails - 1), 300000);
+    }
   }
   if (reason === 'idle' && !spoke) a.idleStreak++;
   if (reason === 'spark') sparkDone(a, spoke);
@@ -1102,6 +1125,7 @@ function stopRoom(sleeping = false) {
   room.running = false;
   room.sleeping = sleeping;
   killAll();
+  abortApi(); // [fork] in-flight API calls too, not only CLI processes
   store.saveState();
   pushRoom();
   pushMembers();
@@ -1350,6 +1374,7 @@ async function handleApi(req, res, url) {
         a.seen = store.lastId;
         post({ from: 'system', kind: 'join', by: body.id, text: tx().joined(body.id) });
       } else {
+        abortApi(body.id); // [fork]
         post({ from: 'system', kind: 'leave', by: body.id, text: tx().left(body.id) });
       }
       store.saveState();

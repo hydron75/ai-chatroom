@@ -22,7 +22,7 @@
 
 ## Gemini 대화를 Vertex AI로 (2026-12-05)
 
-- 목적: 대화 턴 요금을 AI Studio 키(Developer Program 월 크레딧) 대신 GCP 프로젝트 `gen-lang-client-0310578724`의 무료 체험 크레딧으로 낸다. **결제 계정을 유료로 업그레이드하면 이 크레딧을 Vertex Gemini에 못 쓰게 되므로 업그레이드하지 않는다.**
+- 목적: 대화 턴 요금을 AI Studio 키(Developer Program 월 크레딧) 대신 GCP 프로젝트(ID는 Mac `config.json`의 `agents.gemini.vertex`에만 둠)의 무료 체험 크레딧으로 낸다. **결제 계정을 유료로 업그레이드하면 이 크레딧을 Vertex Gemini에 못 쓰게 되므로 업그레이드하지 않는다.**
 - `config.json`의 `agents.gemini`에 `vertex: { project, location: "global", gcloud: "/opt/homebrew/bin/gcloud" }`가 있으면(그리고 `auth: "api"`) 대화 턴만 Vertex `generateContent`(global 엔드포인트)로 보낸다. Vertex Interactions API는 실험 단계이고 모델 지원이 일부라 쓰지 않는다. generateContent는 요청을 저장하지 않는다.
 - 인증은 ADC 토큰(`gcloud auth application-default print-access-token`)을 `Authorization` 헤더로만 보내고 45분 캐시한다. 토큰을 못 얻으면 실패할 뿐 키 경로로 넘어가지 않는다.
 - 리전은 반드시 `global`(us-central1은 2026-12-05 테스트에서 전부 404). 모델은 Vertex에서 200이 확인된 이름만 쓴다: gemini-4-argon·carbon·hydrogen·neon, gemini-3.8/3.7/3.5-flash, 3.5-flash-lite, 3.1-pro-preview, 3.1-flash-lite, 3-flash-preview.
