@@ -86,6 +86,6 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 
 - 실행(실제 API·네트워크·CLI 호출 없음, 가짜 키만 사용, macOS·Windows·Linux 및 Node.js 22+ 공용):
   `node scripts/run-tests.mjs`
-- `test/gemini-interactions.test.mjs`, `test/gemini-hardening.test.mjs`, `test/gemini-vertex.test.mjs`, `test/local-host.test.mjs`, `test/burger-credits.test.mjs`, `test/provider-api.test.mjs`, `test/history-pdf.test.mjs`, `test/office.test.mjs`, `test/repo-invariants.test.mjs`. 공용 모듈은 `test-support/`. 전부 통과해야 한다.
+- `test/gemini-interactions.test.mjs`, `test/gemini-hardening.test.mjs`, `test/gemini-vertex.test.mjs`, `test/local-host.test.mjs`, `test/burger-credits.test.mjs`, `test/provider-api.test.mjs`, `test/history-pdf.test.mjs`, `test/office.test.mjs`, `test/room-fixes.test.mjs`, `test/repo-invariants.test.mjs`. 공용 모듈은 `test-support/`. 전부 통과해야 한다.
 - `store: false`(Gemini·OpenAI·xAI)가 빠지거나 `true`가 되면 실패한다. upstream 병합, `lib/gemini-api.mjs`·`lib/provider-api.mjs`·`lib/agents.mjs` 수정 뒤에는 반드시 실행한다.
 - `checks/gemini-hardening.check.mjs`는 선택 실행용이다(`node scripts/run-tests.mjs --checks`). H01~H07은 모두 해결돼 전부 통과해야 하며, 같은 항목이 `test/gemini-hardening.test.mjs`에도 들어 있다.
