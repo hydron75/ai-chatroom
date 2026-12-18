@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { json, assertNoBlockedCalls } from '../test-support/gemini-offline-guard.mjs';
-const { geminiImage } = await import('../lib/gemini-api.mjs');
+const { geminiImage, vertexToken } = await import('../lib/gemini-api.mjs');
 afterEach(assertNoBlockedCalls);
 
 const TOKEN = 'FAKE_VERTEX_TOKEN_FOR_REGRESSION_ONLY';
@@ -84,4 +86,25 @@ test('vertex image: missing token fails without calling fetch or falling back to
   assert.equal(r.ok, false);
   assert.match(r.detail, /no Vertex AI access token/);
   assert.equal(calls.length, 0);
+});
+
+test('vertex image: 401 clears only that gcloud path\'s cached token, nothing saved', async (t) => {
+  let n = 0;
+  t.mock.method(childProcess, 'execFile', (bin, args, opts, cb) => cb(null, `FAKE_VERTEX_IMG_TOKEN_${++n}\n`));
+  syncBuiltinESMExports();
+  t.after(() => syncBuiltinESMExports());
+
+  const getA = vertexToken('fake-gcloud-img-a');
+  const getB = vertexToken('fake-gcloud-img-b');
+  assert.equal(await getA(), 'FAKE_VERTEX_IMG_TOKEN_1');
+  assert.equal(await getB(), 'FAKE_VERTEX_IMG_TOKEN_2');
+
+  mockFetch(t, json({ error: { code: 401, status: 'UNAUTHENTICATED', message: 'expired' } }, 401));
+  const out = tmp();
+  const r = await geminiImage({ vertex: { project: 'proj-1', location: 'global', gcloud: 'fake-gcloud-img-a', getToken: getA }, model: 'gemini-nano-banana-3', prompt: 'P', outDir: out });
+  assert.equal(r.ok, false);
+  assert.match(r.detail, /HTTP 401/);
+  assert.deepEqual(fs.readdirSync(out), []);
+  assert.equal(await getB(), 'FAKE_VERTEX_IMG_TOKEN_2');
+  assert.equal(await getA(), 'FAKE_VERTEX_IMG_TOKEN_3');
 });
