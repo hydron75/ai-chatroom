@@ -10,7 +10,8 @@ import { spawn } from 'node:child_process';
 import { setLang, getLang, pick, LANG_DEFAULTS } from './lib/i18n.mjs';
 import { Store } from './lib/store.mjs';
 import { searchHistory } from './lib/history-search.mjs'; // [fork]
-import { openPdf } from './lib/pdf.mjs'; // [fork]
+import { openPdf, pdfPages, PDF_MAX_BYTES, PDF_MAX_PAGES } from './lib/pdf.mjs'; // [fork]
+import { openOffice, officeText } from './lib/office.mjs'; // [fork]
 import { Adapters, killAll } from './lib/agents.mjs';
 import { UsageMonitor } from './lib/usage.mjs';
 import { usagePollDue } from './lib/usage-gate.mjs'; // [fork]
@@ -213,6 +214,14 @@ const T = {
     drawing: (id) => `🎨 ${name(id)} 그림 그리는 중…`,
     drawFail: (id) => `${name(id)}의 그림 생성 실패`,
     slept: () => `💤 ${withJosa(cfg.userName, cfg.userName, '이/가')} 한동안 조용해서 다들 잠들었어. 말 걸면 깨어나.`,
+    officeNote: '(글자와 표만 뽑은 거야. 그림·차트는 안 들어 있어)',
+    officeEmpty: '(글자가 없는 파일이야)',
+    officeLong: '(아주 긴 파일이라 앞부분만 읽었어)',
+    officeBad: '(이 파일을 못 열어. 암호가 걸렸거나 깨졌거나 너무 큰 파일이야. 내용은 모르는 거니까 지어내지 마)',
+    docType: 'PDF, DOCX, XLSX, PPTX 문서만 올릴 수 있어',
+    docTooBig: (mb) => `문서는 ${mb}MB까지만 돼`,
+    docTooLong: (n, max) => `PDF가 약 ${n}쪽이야. ${max}쪽까지만 돼`,
+    docBad: '문서를 못 열어. 암호가 걸렸거나 깨졌거나 너무 큰 파일이야',
     imgEmpty: '이미지가 비어 있어',
     imgTooBig: (mb) => `이미지는 ${mb}MB까지만 돼`,
     imgType: 'PNG, JPG, GIF, WEBP 이미지만 올릴 수 있어',
@@ -276,6 +285,14 @@ const T = {
     drawing: (id) => `🎨 ${name(id)} is drawing…`,
     drawFail: (id) => `${name(id)}'s image generation failed`,
     slept: () => `💤 Everyone dozed off since ${cfg.userName} went quiet. Say something to wake them up.`,
+    officeNote: '(Text and tables only. Pictures and charts are not included)',
+    officeEmpty: '(There is no text in this file)',
+    officeLong: '(It is a very long file, so only the first part was read)',
+    officeBad: "(Can't open this file: it has a password, is broken, or is too big. You don't know what's in it, so don't make it up)",
+    docType: 'Only PDF, DOCX, XLSX and PPTX documents can be uploaded',
+    docTooBig: (mb) => `Documents can be up to ${mb}MB`,
+    docTooLong: (n, max) => `This PDF has about ${n} pages. The limit is ${max}`,
+    docBad: "Can't open this document: it has a password, is broken, or is too big",
     imgEmpty: 'The image is empty',
     imgTooBig: (mb) => `Images can be up to ${mb}MB`,
     imgType: 'Only PNG, JPG, GIF and WEBP images can be uploaded',
@@ -339,6 +356,14 @@ const T = {
     drawing: (id) => `🎨 ${name(id)}が絵を描いてる…`,
     drawFail: (id) => `${name(id)}の画像生成が失敗`,
     slept: () => `💤 ${cfg.userName}がしばらく静かだったから、みんな寝ちゃった。話しかければ起きるよ。`,
+    officeNote: '(文字と表だけを取り出したもの。画像やグラフは入っていない)',
+    officeEmpty: '(文字のないファイル)',
+    officeLong: '(とても長いファイルなので、最初の部分だけ読んだ)',
+    officeBad: '(このファイルは開けない。パスワード付きか、壊れているか、大きすぎる。中身はわからないから作り話はしないで)',
+    docType: 'アップできる文書はPDF、DOCX、XLSX、PPTXだけだよ',
+    docTooBig: (mb) => `文書は${mb}MBまでだよ`,
+    docTooLong: (n, max) => `このPDFは約${n}ページあるよ。${max}ページまで`,
+    docBad: '文書を開けない。パスワード付きか、壊れているか、大きすぎるファイルだよ',
     imgEmpty: '画像が空っぽだよ',
     imgTooBig: (mb) => `画像は${mb}MBまでだよ`,
     imgType: 'アップできるのはPNG、JPG、GIF、WEBPの画像だけだよ',
@@ -713,8 +738,9 @@ async function runTurn(a) {
         if (f.pdf) {
           opened = openPdf(f, store.abs(f.rel), adapters.canReadPdf(a.id), tx()); // [fork]
         } else if (!f.image) {
-          const limit = a.id === 'gemini' ? 12000 : 40000;
-          opened = { rel: f.rel, text: f.text.length > limit ? f.text.slice(0, limit) + tx().cut(f.text.length - limit) : f.text };
+          const limit = f.office && adapters.canReadPdf(a.id) ? 60000 : a.id === 'gemini' ? 12000 : 40000;
+          const text = f.office ? openOffice(f, store.abs(f.rel), tx()).text : f.text; // [fork]
+          opened = { rel: f.rel, text: text.length > limit ? text.slice(0, limit) + tx().cut(text.length - limit) : text };
         } else if (adapters.canSee(a.id)) {
           opened = { rel: f.rel, image: store.abs(f.rel) };
         } else {
@@ -1124,7 +1150,7 @@ function readBody(req, limit = 200000) {
 
 // The user's photo attachments: base64 in the /api/send JSON, stored under images/.
 const UPLOAD_MAX_BYTES = 2 * 1024 * 1024;
-const UPLOAD_BODY_LIMIT = Math.ceil(UPLOAD_MAX_BYTES * 4 / 3) + 16384;
+const UPLOAD_BODY_LIMIT = Math.ceil(PDF_MAX_BYTES * 4 / 3) + 16384; // [fork] documents are the biggest upload
 
 // Trust the bytes, not the file name: png / jpeg / gif / webp only.
 function sniffImage(buf) {
@@ -1149,6 +1175,35 @@ function saveUpload(img) {
   const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
   let rel = `images/user-${stamp}${ext}`;
   for (let i = 2; fs.existsSync(store.abs(rel)); i++) rel = `images/user-${stamp}-${i}${ext}`;
+  fs.mkdirSync(path.dirname(store.abs(rel)), { recursive: true });
+  fs.writeFileSync(store.abs(rel), buf);
+  store.touchMeta(rel, 'user', true);
+  return rel;
+}
+
+// [fork] The user's documents go to files/ under their own name. What is inside decides the type,
+// and a file the members could not open is refused here instead of when one of them tries.
+function saveDoc(file) {
+  const t = tx();
+  const buf = Buffer.from(String(file.data).replace(/^data:[^,]*,/, ''), 'base64');
+  if (buf.length > PDF_MAX_BYTES) throw new Error(t.docTooBig(PDF_MAX_BYTES / 1048576));
+  const given = path.extname(String(file.name ?? '')).toLowerCase();
+  if (!['.pdf', '.docx', '.xlsx', '.pptx'].includes(given)) throw new Error(t.docType);
+  let ext = '.pdf';
+  if (given === '.pdf') {
+    const pages = pdfPages(buf);
+    if (!pages) throw new Error(t.docBad);
+    if (pages > PDF_MAX_PAGES) throw new Error(t.docTooLong(pages, PDF_MAX_PAGES));
+  } else {
+    try { ext = officeText(buf).ext; } catch { throw new Error(t.docBad); }
+  }
+  if (store.listFiles().length >= 300) throw new Error(t.imgLimit);
+  // Only characters store.safeRel takes; macOS sends Hangul names decomposed.
+  const base = [...path.basename(String(file.name).normalize('NFC'), path.extname(file.name))
+    .replace(/[^\p{L}\p{N} _.\-()]/gu, '_').replace(/^[. ]+/, '')].slice(0, 60).join('').trim() || 'document';
+  let rel = `files/${base}${ext}`;
+  for (let i = 2; fs.existsSync(store.abs(rel)); i++) rel = `files/${base}-${i}${ext}`;
+  store.safeRel(rel);
   fs.mkdirSync(path.dirname(store.abs(rel)), { recursive: true });
   fs.writeFileSync(store.abs(rel), buf);
   store.touchMeta(rel, 'user', true);
@@ -1233,7 +1288,8 @@ async function handleApi(req, res, url) {
   if (p === '/api/send') {
     let text = String(body.text ?? '').trim().slice(0, 4000);
     const hasImage = !!body.image?.data;
-    if (!text && !hasImage) return sendJson(res, 400, { error: 'empty' });
+    const hasFile = !hasImage && !!body.file?.data; // [fork]
+    if (!text && !hasImage && !hasFile) return sendJson(res, 400, { error: 'empty' });
     room.lastUserAt = Date.now();
     // "/boost @멤버 [할 말]": that member's next turn runs on its boost settings.
     const cmd = Router.parseCommand(text);
@@ -1245,17 +1301,20 @@ async function handleApi(req, res, url) {
       for (const id of ids) router.arm(id);
       post({ from: 'system', kind: 'deep', text: tx().boostArmed(ids.map(name).join(tx().sep)) });
       if (!room.running && room.sleeping) startRoom();
-      if (!cmd.rest && !hasImage) return sendJson(res, 200, { ok: true, running: room.running });
+      if (!cmd.rest && !hasImage && !hasFile) return sendJson(res, 200, { ok: true, running: room.running });
       text = `${ids.map((id) => `@${MEMBERS[id].name}`).join(' ')} ${cmd.rest}`.trim();
     }
     let attach;
     if (hasImage) {
       try { attach = { path: saveUpload(body.image), upload: true }; } catch (e) { return sendJson(res, 400, { error: e.message }); }
       broadcast('ws', store.listFiles());
+    } else if (hasFile) {
+      try { attach = { path: saveDoc(body.file), doc: true }; } catch (e) { return sendJson(res, 400, { error: e.message }); }
+      broadcast('ws', store.listFiles());
     }
     const replyTo = Number(body.replyTo);
     const msg = post({ from: 'user', text, replyTo: store.byId.has(replyTo) ? replyTo : undefined, attach });
-    if (attach) describeUpload(msg);
+    if (attach?.upload) describeUpload(msg);
     if (!room.running && room.sleeping) startRoom();
     return sendJson(res, 200, { ok: true, msg, running: room.running });
   }

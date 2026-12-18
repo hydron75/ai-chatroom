@@ -367,7 +367,7 @@ async function callTool(name, args) {
     }
     case 'workspace_read': {
       const f = await api('GET', '/api/dev/workspace/file', { query: { path: args.path } });
-      if (f.pdf) return `--- ${f.rel} --- (PDF, ${f.size} B)`; // [fork]
+      if (f.pdf || f.office) return `--- ${f.rel} --- (${f.pdf ? 'PDF' : 'Office'}, ${f.size} B)`; // [fork]
       return f.image ? S.wsImage(f.rel, f.size) : `--- ${f.rel} ---\n${f.text}`;
     }
     case 'workspace_write': {

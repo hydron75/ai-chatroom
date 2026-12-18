@@ -102,10 +102,10 @@
       <div class="mention-pop" id="mentionPop" hidden role="listbox"></div>
       <div class="sticker-pop" id="stickerPop" hidden role="dialog" aria-label="스티커 고르기" data-i18n-aria="sticker.pick"></div>
       <div class="compose-row">
-        <button class="attach-btn" id="attachBtn" type="button" aria-label="사진 첨부" title="사진 첨부 (2MB까지, 붙여넣기·끌어놓기도 돼)" data-i18n-aria="attach.label" data-i18n-title="attach.title">
+        <button class="attach-btn" id="attachBtn" type="button" aria-label="사진·문서 첨부" title="사진(2MB까지)이나 PDF·DOCX·XLSX·PPTX 문서(10MB까지) 첨부. 끌어놓기도 돼" data-i18n-aria="attach.label" data-i18n-title="attach.title">
           <svg viewBox="0 0 24 24"><path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
-        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/gif,image/webp,.pdf,.docx,.xlsx,.pptx" hidden>
         <button class="attach-btn" id="stickerBtn" type="button" aria-label="스티커" title="스티커" aria-expanded="false" data-i18n-aria="sticker.label" data-i18n-title="sticker.label">
           <svg viewBox="0 0 24 24"><path d="M20 12.5V8a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v8a4 4 0 0 0 4 4h4.5M20 12.5L12.5 20M20 12.5h-4a3.5 3.5 0 0 0-3.5 3.5v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="9.5" cy="10" r="1.2" fill="currentColor"/><circle cx="14.5" cy="10" r="1.2" fill="currentColor"/></svg>
         </button>

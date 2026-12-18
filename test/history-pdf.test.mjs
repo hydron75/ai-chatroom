@@ -56,6 +56,9 @@ test('pdfPages: plain and compressed page objects counted; locked, broken and no
   assert.equal(pdfPages(Buffer.from(`%PDF-1.4\n${pages(2)}\ntrailer << /Encrypt 9 0 R >>`)), 0);
   assert.equal(pdfPages(Buffer.from(pages(2))), 0);
   assert.equal(pdfPages(Buffer.from('%PDF-1.4 nothing here')), 0);
+  const bomb = zlib.deflateSync(Buffer.alloc(19 * 1024 * 1024, 32));
+  const obj = Buffer.concat([Buffer.from('<< /Type /ObjStm >>\nstream\n'), bomb, Buffer.from('\nendstream\n')]);
+  assert.equal(pdfPages(Buffer.concat([Buffer.from(`%PDF-1.5\n${pages(2)}\n`), ...Array(50).fill(obj)])), 0, 'stops unpacking');
 });
 
 test('store: a PDF can be opened but members cannot write, edit or delete it', (t) => {
