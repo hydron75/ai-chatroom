@@ -665,6 +665,8 @@ function autosize() {
 // ---- photo attachment: one image per message, sent with the text as base64 ----
 
 const UPLOAD_MAX = 2 * 1024 * 1024;
+const DOC_EXT = ['pdf', 'docx', 'xlsx', 'pptx']; // [fork]
+const DOC_MAX = 10 * 1024 * 1024;
 const UPLOAD_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 
 const readAsDataUrl = (blob) => new Promise((resolve, reject) => {
@@ -700,6 +702,14 @@ async function shrinkImage(file) {
 
 async function pickImage(file) {
   if (!file) return;
+  if (DOC_EXT.includes(extOf(file.name))) { // [fork]
+    if (file.size > DOC_MAX) { toast(t('upload.docMax')); return; }
+    clearAttach();
+    S.pending = { name: file.name, size: file.size, data: await readAsDataUrl(file), doc: true };
+    renderAttach();
+    input.focus();
+    return;
+  }
   if (!UPLOAD_TYPES.includes(file.type)) { toast(t('upload.types')); return; }
   let blob = file;
   let shrunk = false;
@@ -720,7 +730,7 @@ function renderAttach() {
   const chip = $('#attachChip');
   const p = S.pending;
   if (!p) { chip.hidden = true; chip.innerHTML = ''; return; }
-  chip.innerHTML = `<img src="${p.url}" alt=""><span class="q"><b>${esc(p.name)}</b> · ${size(p.size)}${p.shrunk ? ` ${esc(t('attach.shrunk', { size: size(p.orig) }))}` : ''}</span>`;
+  chip.innerHTML = `${p.doc ? `<span class="ic">${esc(extOf(p.name).toUpperCase())}</span>` : `<img src="${p.url}" alt="">`}<span class="q"><b>${esc(p.name)}</b> · ${size(p.size)}${p.shrunk ? ` ${esc(t('attach.shrunk', { size: size(p.orig) }))}` : ''}</span>`;
   const x = el('button', '', ICON.x);
   x.type = 'button';
   x.setAttribute('aria-label', t('attach.cancel'));
@@ -837,7 +847,7 @@ async function send() {
   $('#send').disabled = true;
   $('#attachBtn').disabled = true;
   try {
-    const r = await api('/api/send', { text, replyTo, image: pending ? { name: pending.name, data: pending.data } : undefined });
+    const r = await api('/api/send', { text, replyTo, [pending?.doc ? 'file' : 'image']: pending ? { name: pending.name, data: pending.data } : undefined });
     clearReply();
     if (pending) clearAttach();
     if (!r.running) toast(t('toast.roomOff'), 3600);
@@ -1044,7 +1054,7 @@ async function renderViewer() {
     body.append(fr);
     return;
   }
-  if (e === 'pdf') { body.append(el('div', 'ws-empty', esc(t('viewer.pdf')))); return; } // [fork]
+  if (DOC_EXT.includes(e)) { body.append(el('div', 'ws-empty', esc(t('viewer.doc')))); return; } // [fork]
   try {
     const r = await api(`/api/file?path=${encodeURIComponent(p)}`);
     if (S.openPath !== p) return;

@@ -46,7 +46,10 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 
 - `"history_search": "낱말"`: 서버가 방 기록에서 낱말이 모두 들어간 메시지를 찾아(`lib/history-search.mjs`) 최근 8개를 앞뒤 한 메시지씩과 함께 붙이고 한 번 더 묻는다. 턴에 이미 보이는 최근 대화(`historyForPrompt`)와 시스템 메시지는 뺀다.
 - `"open": "파일.pdf"`: PDF를 요청에 inline으로 넣어 각 회사 API가 직접 읽는다(외부 패키지 없음). 50쪽·10MB까지(`lib/pdf.mjs`), 암호가 걸렸거나 쪽수를 셀 수 없으면 거절한다. 쪽 범위만 골라 보내는 기능은 없다. CLI 모드 멤버는 못 읽는다.
-- 멤버는 PDF를 만들거나 고치거나 지울 수 없다. 방 화면의 사진 첨부로는 PDF를 올릴 수 없고 `workspace/` 폴더에 직접 넣는다.
+- 멤버는 PDF를 만들거나 고치거나 지울 수 없다.
+- 방장은 채팅창 첨부(버튼·끌어놓기)로 PDF·DOCX·XLSX·PPTX를 10MB까지 올린다. `workspace/files/`에 원래 이름으로 저장되고, 열 수 없는 파일(암호·손상·50쪽 넘는 PDF)은 올릴 때 거절한다. 올려도 멤버가 자동으로 읽지 않고, 부탁받은 멤버가 `open`으로 읽는다. `workspace/`에 직접 넣어도 된다.
+- DOCX·XLSX·PPTX는 서버가 글자와 표만 뽑아(`lib/office.mjs`) 네 멤버에게 똑같이 준다(6만 자까지, CLI 모드는 기존 글 파일 한도). 그림·차트는 못 본다. 그게 필요하면 PDF로 저장해 올린다. 멤버는 고치거나 지울 수 없다.
+- 파일을 그대로 보내지 않는 이유(2026-12-18 작은 시험 파일을 inline으로 보낸 결과): Claude는 세 형식 모두 400 거절(PDF만 받음), ChatGPT는 Word 표 누락, Gemini(Vertex)는 Word 표와 슬라이드 메모 누락, Grok은 PPTX 내용을 답하지 못함. XLSX는 ChatGPT·Grok·Gemini가 모두 읽음.
 
 ## 사용량 칸 (`lib/api-usage.mjs`)
 
@@ -67,4 +70,4 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 
 ## 수정 위치 (`[fork]`)
 
-새 파일 `lib/provider-api.mjs`, `lib/api-usage.mjs`, `lib/history-search.mjs`, `lib/pdf.mjs`, `test/provider-api.test.mjs`, `test/history-pdf.test.mjs`, 이 문서. 지난 대화 검색·PDF는 `server.mjs`(`runTurn`, `ask`, 문구), `lib/agents.mjs`(`canReadPdf`), `lib/gemini-api.mjs`(PDF 형식), `lib/store.mjs`(`isPdf`), `lib/prompt.mjs`, `dev-bridge/mcp-server.mjs`(`workspace_read`), `lib/prompts/*`, `public/app.js`·`public/i18n.js`(`viewer.pdf`)도 고쳤다. 원작자 파일은 `lib/agents.mjs`(import, available, canSee, apiMode·apiKey, chat 앞부분, describeImage, image 앞부분), `lib/usage.mjs`(overrides), `server.mjs`(UsageMonitor overrides), `public/app.js`(막대 없는 확인 완료 카드에 "불러오는 중" 안 띄움). `lib/gemini-api.mjs`는 공용 함수 export와 로그의 `end_turn`·`cost=`, `lib/burger-credits.mjs`는 `readCacheValue`·날짜 함수 export. upstream 병합 때 확인한다.
+새 파일 `lib/provider-api.mjs`, `lib/api-usage.mjs`, `lib/history-search.mjs`, `lib/pdf.mjs`, `lib/office.mjs`, `test/office.test.mjs`, `test/provider-api.test.mjs`, `test/history-pdf.test.mjs`, 이 문서. 지난 대화 검색·PDF는 `server.mjs`(`runTurn`, `ask`, 문구), `lib/agents.mjs`(`canReadPdf`), `lib/gemini-api.mjs`(PDF 형식), `lib/store.mjs`(`isPdf`), `lib/prompt.mjs`, `dev-bridge/mcp-server.mjs`(`workspace_read`), `lib/prompts/*`, `public/app.js`·`public/i18n.js`(`viewer.pdf`)도 고쳤다. 원작자 파일은 `lib/agents.mjs`(import, available, canSee, apiMode·apiKey, chat 앞부분, describeImage, image 앞부분), `lib/usage.mjs`(overrides), `server.mjs`(UsageMonitor overrides), `public/app.js`(막대 없는 확인 완료 카드에 "불러오는 중" 안 띄움). `lib/gemini-api.mjs`는 공용 함수 export와 로그의 `end_turn`·`cost=`, `lib/burger-credits.mjs`는 `readCacheValue`·날짜 함수 export. upstream 병합 때 확인한다.
