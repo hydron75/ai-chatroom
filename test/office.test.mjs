@@ -112,7 +112,7 @@ test('store and prompt: Office files open read-only, a posted document is announ
   for (const op of ['write', 'append', 'edit', 'delete']) assert.throws(() => store.applyFileOp({ op, path: 'a.docx', content: 'x', find: 'P' }, 'gpt'));
   const f = store.readFile('a.docx');
   assert.equal(f.office, true);
-  const texts = { officeNote: 'NOTE', officeEmpty: 'EMPTY', officeLong: 'LONG', officeBad: 'BAD' };
+  const texts = { officeNoteBlind: 'NOTE', officeEmpty: 'EMPTY', officeLong: 'LONG', officeBad: 'BAD' };
   assert.match(openOffice(f, store.abs('a.docx'), texts).text, /^NOTE\n회의/);
   fs.writeFileSync(store.abs('a.docx'), 'x');
   assert.equal(openOffice(f, store.abs('a.docx'), texts).text, 'BAD');
@@ -120,4 +120,56 @@ test('store and prompt: Office files open read-only, a posted document is announ
   const turn = buildTurn('gpt', { store, cfg: { historyForPrompt: 5 }, agent: { seen: 0 }, reason: 'x' });
   assert.match(turn, /a\.docx — /);
   assert.equal(turn.includes('연필'), false);
+});
+
+test('pictures: placed ones only, in order, once each, with slide numbers; one slide or sheet on request', (t) => {
+  const png = Buffer.from('89504e470d0a1a0a', 'hex'), jpg = Buffer.from('ffd8ffe000104a46', 'hex');
+  const slide = (text, ...ids) => `<p:sld>${ids.map((i) => `<a:blip r:embed="${i}"/>`).join('')}<a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:sld>`;
+  const deck = zip({
+    ...root('ppt/presentation.xml'),
+    'ppt/presentation.xml': '<p:presentation><p:sldId r:id="a"/><p:sldId r:id="b"/></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': rel([['a', 'slides/s1.xml'], ['b', 'slides/s2.xml']]),
+    'ppt/slides/s1.xml': slide('하나', 'logo'), 'ppt/slides/s2.xml': slide('둘', 'logo', 'emf', 'photo'),
+    'ppt/slides/_rels/s1.xml.rels': rel([['logo', '../media/logo.png', 'image'], ['unused', '../media/photo.jpg', 'image']]),
+    'ppt/slides/_rels/s2.xml.rels': rel([['logo', '../media/logo.png', 'image'], ['emf', '../media/x.emf', 'image'], ['photo', '../media/photo.jpg', 'image']]),
+    'ppt/media/logo.png': png, 'ppt/media/photo.jpg': jpg, 'ppt/media/x.emf': 'EMF',
+  });
+  const { pics } = officeText(deck, { withPictures: true });
+  assert.deepEqual(pics.list.map((p) => [p.ext, p.slide]), [['.png', 1], ['.jpg', 2]]);
+  assert.deepEqual(pics.list[1].data, jpg);
+  assert.equal(pics.more, 1);
+  const two = officeText(deck, { withPictures: true, only: 2 });
+  assert.equal(two.text, '[slide 2]\n둘');
+  assert.deepEqual(two.pics.list.map((p) => p.ext), ['.png', '.jpg']);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'office-pics-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const abs = path.join(home, 'a.pptx');
+  fs.writeFileSync(abs, deck);
+  const texts = { officeNote: 'SEE', officeNoteBlind: 'BLIND', officePics: (l) => `PICS ${l}`, officeMorePics: (n) => `MORE ${n}`, officeNoPage: (n, all) => `NO ${n}/${all}`, officeBad: 'BAD' };
+  const f = { rel: 'a.pptx', size: deck.length };
+  const seen = openOffice(f, abs, texts, { canSee: true, page: '2' });
+  t.after(() => fs.rmSync(seen.dir, { recursive: true, force: true }));
+  assert.match(seen.text, /^SEE PICS 2,2 MORE 1\n/);
+  assert.deepEqual(seen.images.map((x) => fs.readFileSync(x)), [png, jpg]);
+  const blind = openOffice(f, abs, texts);
+  assert.match(blind.text, /^BLIND\n/);
+  assert.equal(blind.images, undefined);
+  assert.equal(openOffice(f, abs, texts, { page: 3 }).text, 'NO 3/2');
+  assert.throws(() => officeText(book('<row/>'), { only: 2 }), RangeError);
+  const word = officeText(doc('<a:blip r:embed="p"/><v:imagedata r:id="q"/>', { 'word/_rels/document2.xml.rels': rel([['p', 'media/1.jpg', 'image'], ['q', 'media/2.png', 'image']]), 'word/media/1.jpg': jpg, 'word/media/2.png': png }), { withPictures: true });
+  assert.deepEqual(word.pics.list.map((p) => [p.ext, p.slide]), [['.jpg', 0], ['.png', 0]]);
+});
+
+test('pictures: a broken one does not cost the text, and a slide listed over and over is read once', () => {
+  const jpg = Buffer.from('ffd8ffe000104a46', 'hex');
+  const buf = doc(`${wp('본문')}<a:blip r:embed="p"/><a:blip r:embed="q"/>`, { 'word/_rels/document2.xml.rels': rel([['p', 'media/1.jpg', 'image'], ['q', 'media/2.jpg', 'image']]), 'word/media/1.jpg': 'BROKENBROKENBROKEN', 'word/media/2.jpg': jpg });
+  const z = zlib.deflateRawSync(Buffer.from('BROKENBROKENBROKEN'));
+  buf.fill(0xff, buf.indexOf(z), buf.indexOf(z) + z.length);
+  const r = officeText(buf, { withPictures: true });
+  assert.deepEqual([r.text, r.pics.list.length, r.pics.more], ['본문', 1, 1]);
+  const start = Date.now();
+  const many = officeText(zip({ ...root('ppt/presentation.xml'), 'ppt/presentation.xml': `<p:presentation>${'<p:sldId r:id="a"/>'.repeat(500000)}</p:presentation>`,
+    'ppt/_rels/presentation.xml.rels': rel([['a', 'slides/s1.xml']]), 'ppt/slides/s1.xml': '<p:sld><a:p><a:r><a:t>하나</a:t></a:r></a:p></p:sld>', 'ppt/slides/_rels/s1.xml.rels': rel([['i', '../media/1.jpg', 'image']]), 'ppt/media/1.jpg': jpg }), { withPictures: true });
+  assert.equal(many.text, '[slide 1]\n하나');
+  assert.ok(Date.now() - start < 3000, `${Date.now() - start} ms`);
 });

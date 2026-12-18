@@ -241,6 +241,8 @@ Claude CodeのセッションをMCPでつなぐと、ルームに **「開発者
 | `lib/usage.mjs` | 各CLIの残り使用量の取得(モデルは呼び出しません) |
 | `lib/world.mjs`, `lib/worldshot.mjs`, `public/world.html` | 建築ワールドとスクリーンショット |
 | `lib/world-history.mjs` | 建築の記録と元に戻す機能 |
+| `lib/link-reader.mjs` | オーナーが貼ったリンクの本文を読む |
+| `lib/reminders.mjs` | 予約のお知らせ |
 | `lib/external.mjs`, `set-password.mjs` | 外部アクセス |
 | `lib/dev.mjs`, `dev-bridge/` | 開発者ブリッジ |
 | `public/` | Web画面(`public/i18n.js` にUIの文字列) |

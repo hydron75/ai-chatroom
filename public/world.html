@@ -634,6 +634,8 @@ function setSnow(on) {
     r.addColorStop(0, '#fff'); r.addColorStop(0.5, 'rgba(255,255,255,.8)'); r.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = r; g.fillRect(0, 0, 32, 32);
   });
+  dot.magFilter = THREE.LinearFilter; // smooth flakes, not the blocks' pixel look
+  dot.minFilter = THREE.LinearMipmapLinearFilter;
   snow = new THREE.Points(geo, new THREE.PointsMaterial({ map: dot, size: 0.32, transparent: true, opacity: 0.9, depthWrite: false }));
   snow.frustumCulled = false;
   scene.add(snow);
