@@ -30,6 +30,9 @@ test('only links the owner or the dev session posted', () => {
   assert.equal(sharedLink(list, 'https://example.com/a?b=1&secret=x'), false);
   const other = [{ from: 'user', text: 'https://notevil.com/a 비밀번호는 1234 https://go.example/r?u=bad.com/x/y.com 와 https://example.com를' }];
   for (const u of ['https://notevil.com/a 비밀번호는 1234', 'https://notevil.com/a\n비밀', 'evil.com/a', 'bad.com/x', 'y.com', 'https://example.co']) assert.equal(sharedLink(other, u), false, u);
+  const korean = [{ from: 'user', text: 'https://ko.example/wiki/설탕 그리고 https://ko.example/wiki/%EB%88%88?q=a%20b' }];
+  for (const u of ['https://ko.example/wiki/%EC%84%A4%ED%83%95', 'https://ko.example/wiki/설탕'.normalize('NFD'), 'https://ko.example/wiki/눈?q=a%20b']) assert.equal(sharedLink(korean, u), true, u);
+  for (const u of ['https://ko.example/wiki/%EC%84%A4%ED%83%95%20%EA%B7%B8', 'https://ko.example/wiki/%EC%84%A4%ED%83%95%C2%A0', 'https://ko.example/wiki/%EC%86%8C']) assert.equal(sharedLink(korean, u), false, u);
   for (const u of ['https://notevil.com/a', 'https://example.com/', 'example.com']) assert.equal(sharedLink(other, u), true, u);
   for (const u of ['https://evil.example/x', 'https://sys.example/', '', 'https://']) assert.equal(sharedLink(list, u), false, u);
 });
