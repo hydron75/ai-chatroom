@@ -1044,6 +1044,7 @@ async function renderViewer() {
     body.append(fr);
     return;
   }
+  if (e === 'pdf') { body.append(el('div', 'ws-empty', esc(t('viewer.pdf')))); return; } // [fork]
   try {
     const r = await api(`/api/file?path=${encodeURIComponent(p)}`);
     if (S.openPath !== p) return;

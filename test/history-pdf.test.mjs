@@ -1,0 +1,94 @@
+// [fork] Offline tests for history_search (lib/history-search.mjs) and PDFs through "open".
+import { test, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { json, assertNoBlockedCalls } from '../test-support/gemini-offline-guard.mjs';
+const { searchHistory } = await import('../lib/history-search.mjs');
+const { pdfPages } = await import('../lib/pdf.mjs');
+const { Store } = await import('../lib/store.mjs');
+const { claudeChat, openaiChat, xaiChat } = await import('../lib/provider-api.mjs');
+const { geminiChat } = await import('../lib/gemini-api.mjs');
+const { buildTurn } = await import('../lib/prompt.mjs');
+const { Adapters } = await import('../lib/agents.mjs');
+afterEach(assertNoBlockedCalls);
+
+const tempDir = (t) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'history-pdf-'));
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  return d;
+};
+const msg = (id, text, extra = {}) => ({ id, ts: Date.UTC(2026, 11, 1) + id * 60000, from: 'gpt', text, ...extra });
+
+test('history_search: all words must match, neighbours included, gaps marked, recent and system left out', () => {
+  const list = [
+    msg(1, '떡볶이 얘기'), msg(2, '가게 이름은 한잔마을 떡볶이'), msg(3, '좋네'), msg(4, '딴 얘기'), msg(5, '또 딴 얘기'),
+    msg(6, 'Han 떡볶이 한잔마을'), msg(7, '떡볶이 한잔마을 공지', { from: 'system' }), msg(8, '끝'), msg(9, '한잔마을 떡볶이 최근'),
+  ];
+  const r = searchHistory(list, '  떡볶이 한잔마을 ', { skipLast: 1, nameOf: (x) => x.toUpperCase() });
+  assert.equal(r.total, 2);
+  assert.deepEqual(r.text.split('\n').map((l) => l.match(/#(\d+)/)?.[1] || l), ['1', '2', '3', '…', '5', '6', '8']);
+  assert.match(r.text, /▶ #2 2026-12-\d\d \d\d:\d\d GPT: 가게 이름은/);
+  assert.equal(searchHistory(list, 'han', {}).total, 1, 'case-insensitive');
+  assert.equal(searchHistory(list, '없는말').total, 0);
+  assert.equal(searchHistory(list, '   ').total, 0);
+});
+
+test('history_search: newest 8 hits only, long text cut, decomposed Hangul and photo descriptions match', () => {
+  const list = Array.from({ length: 30 }, (_, i) => msg(i + 1, `별 ${'가'.repeat(400)}`));
+  const r = searchHistory(list, '별');
+  assert.deepEqual([r.total, r.shown], [30, 8]);
+  assert.ok(r.text.split('\n').every((l) => l.length < 360));
+  assert.equal(searchHistory([msg(1, '한잔'.normalize('NFD'))], '한잔').total, 1);
+  assert.equal(searchHistory([msg(1, '', { attach: { path: 'images/a.png', desc: '크리스마스 트리' } })], '트리').total, 1);
+});
+
+const pages = (n) => Array.from({ length: n }, () => '<< /Type /Page /Parent 1 0 R >>').join('\n');
+
+test('pdfPages: plain and compressed page objects counted; locked, broken and non-PDF files give 0', () => {
+  assert.equal(pdfPages(Buffer.from(`%PDF-1.4\n<< /Type /Pages /Count 3 >>\n${pages(3)}`)), 3);
+  const z = zlib.deflateSync(Buffer.from(pages(4)));
+  const packed = Buffer.concat([Buffer.from(`%PDF-1.5\n<< /Type /ObjStm /N 4 /Filter /FlateDecode >>\nstream\n`), z, Buffer.from('\nendstream')]);
+  assert.equal(pdfPages(packed), 4);
+  assert.equal(pdfPages(Buffer.from(`%PDF-1.4\n${pages(2)}\ntrailer << /Encrypt 9 0 R >>`)), 0);
+  assert.equal(pdfPages(Buffer.from(pages(2))), 0);
+  assert.equal(pdfPages(Buffer.from('%PDF-1.4 nothing here')), 0);
+});
+
+test('store: a PDF can be opened but members cannot write, edit or delete it', (t) => {
+  const store = new Store(tempDir(t));
+  fs.writeFileSync(store.abs('a.pdf'), '%PDF-1.4');
+  assert.deepEqual(store.readFile('a.pdf'), { rel: 'a.pdf', pdf: true, size: 8 });
+  for (const op of ['write', 'append', 'edit', 'delete']) assert.throws(() => store.applyFileOp({ op, path: 'a.PDF', content: 'x' }, 'gpt'));
+  for (const op of ['write', 'append', 'edit', 'delete']) assert.throws(() => store.applyFileOp({ op, path: 'a.pdf', content: 'x', find: '%' }, 'gpt'));
+  assert.equal(fs.readFileSync(store.abs('a.pdf'), 'utf8'), '%PDF-1.4');
+  const turn = buildTurn('gpt', { store, cfg: { historyForPrompt: 5 }, agent: { seen: 0 }, reason: 'open', openFile: { rel: 'a.pdf', pdf: store.abs('a.pdf') } });
+  assert.match(turn, /a\.pdf\]/);
+  assert.equal(turn.includes('undefined'), false);
+});
+
+test('PDF goes inline in each API request in its own shape, store stays false', async (t) => {
+  const file = path.join(tempDir(t), 'a.pdf');
+  fs.writeFileSync(file, '%PDF-1.4');
+  const data = fs.readFileSync(file).toString('base64');
+  const bodies = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => { bodies.push(JSON.parse(init.body)); return json({}); });
+  const o = { key: 'FAKE_KEY_FOR_TESTS_ONLY', model: 'm', prompt: 'TURN', images: [file] };
+  await claudeChat(o); await openaiChat(o); await xaiChat(o); await geminiChat(o);
+  await geminiChat({ ...o, vertex: { project: 'p', getToken: async () => 'FAKE_TOKEN' } });
+  assert.deepEqual(bodies[0].messages[0].content[0], { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } });
+  for (const b of bodies.slice(1, 3)) {
+    assert.deepEqual(b.input[0].content[0], { type: 'input_file', filename: 'file.pdf', file_data: `data:application/pdf;base64,${data}` });
+    assert.equal(b.store, false);
+  }
+  assert.deepEqual(bodies[3].input[0], { type: 'document', mime_type: 'application/pdf', data });
+  assert.equal(bodies[3].store, false);
+  assert.deepEqual(bodies[4].contents[0].parts[0], { inlineData: { mimeType: 'application/pdf', data } });
+});
+
+test('only members on an API can read PDFs', (t) => {
+  const a = new Adapters(tempDir(t), { agents: { claude: { auth: 'api' }, gpt: {}, grok: { auth: 'api' }, gemini: { auth: 'api' } }, bins: { claude: 'x', codex: 'x', grok: 'x', agy: 'x' } });
+  assert.deepEqual(['claude', 'gpt', 'grok', 'gemini'].map((id) => a.canReadPdf(id)), [true, false, true, true]);
+});

@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { setLang, getLang, pick, LANG_DEFAULTS } from './lib/i18n.mjs';
 import { Store } from './lib/store.mjs';
+import { searchHistory } from './lib/history-search.mjs'; // [fork]
+import { pdfPages, PDF_MAX_BYTES, PDF_MAX_PAGES } from './lib/pdf.mjs'; // [fork]
 import { Adapters, killAll } from './lib/agents.mjs';
 import { UsageMonitor } from './lib/usage.mjs';
 import { usagePollDue } from './lib/usage-gate.mjs'; // [fork]
@@ -185,6 +187,13 @@ const T = {
     artistPrompt: (p) => `그린 사람이 쓴 프롬프트: ${p}`,
     noDesc: '설명 없음',
     blindImage: (about) => `(그림 파일이라 너한텐 직접 안 보여. ${about})`,
+    pdfCli: '(PDF는 API로 연결된 멤버만 읽을 수 있어)',
+    pdfTooBig: (mb, max) => `(PDF가 ${mb}MB라서 못 열어. ${max}MB까지만 돼)`,
+    pdfTooLong: (n, max) => `(PDF가 ${n}쪽이라서 못 열어. ${max}쪽까지만 돼. 나눠서 올려 달라고 해)`,
+    pdfBad: '(PDF를 못 열어. 암호가 걸렸거나 쪽수를 셀 수 없는 파일이야)',
+    historyTitle: (q) => `지난 대화 검색 "${q}"`,
+    historyFound: (total, shown) => `${total}개 찾음${total > shown ? `, 최근 ${shown}개만 보여줌` : ''} (▶가 찾은 메시지, 나머지는 앞뒤 대화)`,
+    historyNone: '(못 찾았어. 지금 보이는 최근 대화는 빼고 찾은 거야)',
     verb: { create: '새로 만듦', write: '다시 씀', append: '내용 추가', edit: '수정', delete: '삭제' },
     fileFail: (id, err) => `${name(id)}의 파일 작업 실패: ${err}`,
     showMissing: (id, rel) => `${nameJ(id, '이/가')} 보여주려던 ${rel} 파일이 없어`,
@@ -240,6 +249,13 @@ const T = {
     artistPrompt: (p) => `Prompt the artist used: ${p}`,
     noDesc: 'No description',
     blindImage: (about) => `(It's a picture, so you can't see it directly. ${about})`,
+    pdfCli: '(Only members connected by API can read PDFs)',
+    pdfTooBig: (mb, max) => `(Can't open this PDF: it's ${mb} MB and the limit is ${max} MB)`,
+    pdfTooLong: (n, max) => `(Can't open this PDF: it has ${n} pages and the limit is ${max}. Ask for it in parts)`,
+    pdfBad: "(Can't open this PDF: it has a password or its pages can't be counted)",
+    historyTitle: (q) => `Old chat search "${q}"`,
+    historyFound: (total, shown) => `${total} found${total > shown ? `, showing the latest ${shown}` : ''} (▶ marks a match, the rest is the chat around it)`,
+    historyNone: '(Nothing found. The recent chat you can already see was left out of the search)',
     verb: { create: 'created', write: 'rewritten', append: 'appended', edit: 'edited', delete: 'deleted' },
     fileFail: (id, err) => `${name(id)}'s file operation failed: ${err}`,
     showMissing: (id, rel) => `${name(id)} tried to show ${rel}, but that file doesn't exist`,
@@ -295,6 +311,13 @@ const T = {
     artistPrompt: (p) => `描いた人が書いたプロンプト: ${p}`,
     noDesc: '説明なし',
     blindImage: (about) => `(画像ファイルだから自分には直接見えない。${about})`,
+    pdfCli: '(PDFを読めるのはAPIでつながっているメンバーだけ)',
+    pdfTooBig: (mb, max) => `(このPDFは${mb}MBあって開けない。${max}MBまで)`,
+    pdfTooLong: (n, max) => `(このPDFは${n}ページあって開けない。${max}ページまで。分けてもらって)`,
+    pdfBad: '(このPDFは開けない。パスワード付きか、ページ数を数えられないファイル)',
+    historyTitle: (q) => `過去の会話の検索「${q}」`,
+    historyFound: (total, shown) => `${total}件見つかった${total > shown ? `、新しい${shown}件だけ表示` : ''} (▶が見つけたメッセージ、残りは前後の会話)`,
+    historyNone: '(見つからなかった。今見えてる最近の会話は除いて探したよ)',
     verb: { create: '新規作成', write: '書き直し', append: '追記', edit: '修正', delete: '削除' },
     fileFail: (id, err) => `${name(id)}のファイル操作が失敗: ${err}`,
     showMissing: (id, rel) => `${name(id)}が見せようとした ${rel} ってファイルはないよ`,
@@ -593,7 +616,7 @@ function unseenUploads(a) {
 async function ask(a, reason, openFile, deep = null) {
   const canSee = adapters.canSee(a.id);
   const ups = canSee && !openFile ? unseenUploads(a) : [];
-  const images = openFile?.image ? [openFile.image] : ups.map((m) => store.abs(m.attach.path));
+  const images = openFile?.image || openFile?.pdf ? [openFile.image || openFile.pdf] : ups.map((m) => store.abs(m.attach.path));
   const attached = new Set(ups.map((m) => m.id));
   const brief = buildBrief(a.id, cfg, { deep, mode: boostMode(), devOnline: devBridge.online, canSee });
   const max = adapters.maxPromptChars(a.id) - brief.length - 200;
@@ -619,6 +642,18 @@ async function ask(a, reason, openFile, deep = null) {
   const act = parseAction(res.text);
   if (!act) store.log(a.id, 'could not parse a JSON action');
   return act;
+}
+
+// [fork] A PDF to send along with the turn, or the reason it can't be opened.
+function openPdf(id, f) {
+  const t = tx();
+  const say = (text) => ({ rel: f.rel, text });
+  if (!adapters.canReadPdf(id)) return say(t.pdfCli);
+  if (f.size > PDF_MAX_BYTES) return say(t.pdfTooBig((f.size / 1048576).toFixed(1), PDF_MAX_BYTES / 1048576));
+  const pages = pdfPages(fs.readFileSync(store.abs(f.rel)));
+  if (!pages) return say(t.pdfBad);
+  if (pages > PDF_MAX_PAGES) return say(t.pdfTooLong(pages, PDF_MAX_PAGES));
+  return { rel: f.rel, pdf: store.abs(f.rel) };
 }
 
 async function runTurn(a) {
@@ -669,11 +704,23 @@ async function runTurn(a) {
       deep = r.deep;
       if (act) delete act.world_look;
     }
+    // [fork] history_search: attach old messages that match and ask again (like "open").
+    if (act?.history_search && room.running) {
+      const q = String(act.history_search).replace(/\s+/g, ' ').trim().slice(0, 100);
+      const t = tx();
+      const f = searchHistory(store.messages, q, { skipLast: cfg.historyForPrompt, nameOf: name });
+      r = await askRouted(a, 'open', { rel: t.historyTitle(q), text: f.total ? `${t.historyFound(f.total, f.shown)}\n${f.text}` : t.historyNone }, deep);
+      act = r.act || act;
+      deep = r.deep;
+      if (act) delete act.history_search;
+    }
     if (act?.open && room.running) {
       try {
         const f = store.readFile(act.open);
         let opened;
-        if (!f.image) {
+        if (f.pdf) {
+          opened = openPdf(a.id, f); // [fork]
+        } else if (!f.image) {
           const limit = a.id === 'gemini' ? 12000 : 40000;
           opened = { rel: f.rel, text: f.text.length > limit ? f.text.slice(0, limit) + tx().cut(f.text.length - limit) : f.text };
         } else if (adapters.canSee(a.id)) {

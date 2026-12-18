@@ -69,7 +69,7 @@ test('claude: messages request shape, alias mapped, fallback on, text joined, us
   });
   assert.deepEqual(calls[0].body, {
     model: 'claude-sonnet-5-5', max_tokens: 16000, messages: [{ role: 'user', content: [{ type: 'text', text: 'TURN' }] }],
-    system: 'BRIEF', output_config: { effort: 'high' }, tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 3 }], fallbacks: 'default',
+    system: [{ type: 'text', text: 'BRIEF', cache_control: { type: 'ephemeral' } }], output_config: { effort: 'high' }, tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 3 }], fallbacks: 'default',
   });
   assert.deepEqual(r.usage, { input: 15, cached: 5, output: 7, thoughts: 0, tool: 1, total: 22, status: 'end_turn' });
 });
