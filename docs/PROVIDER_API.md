@@ -50,9 +50,10 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 
 ## 사용량 칸 (`lib/api-usage.mjs`)
 
-- API 모드 멤버는 구독 한도 조회(`claude /usage`, codex rate limit, grok billing)를 건너뛴다.
+- API 모드 멤버는 구독 한도 조회(`claude /usage`, codex rate limit)를 건너뛴다. Grok만 예외로 주간 한도를 읽는다(아래).
 - Claude·ChatGPT: AI Burger Clock DB(`burgerClockDb`, 기본 `~/Library/Application Support/AIBurgerClock/burgerclock.db`)의 `ApiCreditCache.v1.Claude`·`ApiCreditCache.v1.OpenAI`를 읽기 전용으로 읽어 잔액과 가장 빠른 만료일을 보여 준다. 모든 크레딧 묶음에 처음 금액이 있으면 막대 하나(사용 비율)를, 없으면 잔액 줄만 보여 준다. 3시간보다 오래된 값·기록 없음은 오류로 표시한다. 버거클락에서 해당 API 크레딧 조회가 켜져 있어야 한다.
 - Grok: 버거클락에 xAI 크레딧 화면이 없어서, 방이 xAI가 알려 준 호출 비용(`usage.cost_in_usd_ticks`)을 `data/api-spend.jsonl`에 쌓아 "오늘 · 30일" 지출을 보여 준다(32일 지난 줄은 지움). 방 밖에서 쓴 xAI 지출은 포함되지 않는다.
+  막대는 SuperGrok 주간 한도다. Grok CLI 로그인으로 `_x.ai/billing`을 조회하며(모델 호출 없음) 같은 계정의 다른 Grok 사용량도 포함된다. 유료 요금제에 API 접근이 포함되지만(grok.com/pricing), API가 주간 한도에서 빠진다고 명시한 문서는 찾지 못했다(2026-12-18). 조회가 실패하면 막대 없이 지출 줄에 "주간 한도 조회 실패"를 붙인다.
 
 ## 단가 (2026-12-18 공식 문서, 100만 토큰당 USD)
 

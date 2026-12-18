@@ -9,7 +9,7 @@ import { json, assertNoBlockedCalls } from '../test-support/gemini-offline-guard
 import { PNG } from '../test-support/gemini-fixtures.mjs';
 // Dynamic imports ensure the deny-by-default guard runs before app modules are loaded.
 const { claudeChat, openaiChat, xaiChat, openaiImage, xaiImage, ENDPOINTS } = await import('../lib/provider-api.mjs');
-const { apiCreditSnapshot, spendSnapshot, recordSpend } = await import('../lib/api-usage.mjs');
+const { apiCreditSnapshot, spendSnapshot, recordSpend, grokApiUsage } = await import('../lib/api-usage.mjs');
 const { Adapters } = await import('../lib/agents.mjs');
 const { setLang } = await import('../lib/i18n.mjs');
 afterEach(assertNoBlockedCalls);
@@ -289,4 +289,16 @@ test('usage: room spend tally sums today and 30 days per member and drops old li
   assert.equal(spendSnapshot(root, 'grok', NOW).plan, "This room's xAI API spend: today $0.25 · 30 days $1.25");
   assert.equal(fs.readFileSync(path.join(root, 'data', 'api-spend.jsonl'), 'utf8').trim().split('\n').length, 3);
   assert.equal(spendSnapshot(root, 'claude', NOW).plan, 'No xAI API spend recorded in this room yet');
+});
+
+test('usage: grok card shows the weekly pool bar with the room spend, and keeps the spend when the pool query fails', async (t) => {
+  const root = tempDir(t);
+  recordSpend(root, 'grok', 0.5);
+  const windows = [{ id: 'week', label: 'Weekly credits', usedPct: 5, resetsAt: NOW }];
+  const ok = await grokApiUsage(root, async () => ({ plan: 'SuperGrok', windows, note: null }));
+  assert.deepEqual(ok.windows, windows);
+  assert.match(ok.plan, /today \$0\.50 · 30 days \$0\.50$/);
+  const bad = await grokApiUsage(root, async () => { throw new Error('not signed in'); });
+  assert.deepEqual(bad.windows, []);
+  assert.match(bad.plan, /today \$0\.50 .* · weekly limit check failed$/);
 });
