@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { setLang, getLang, pick, LANG_DEFAULTS } from './lib/i18n.mjs';
 import { Store } from './lib/store.mjs';
 import { searchHistory } from './lib/history-search.mjs'; // [fork]
-import { pdfPages, PDF_MAX_BYTES, PDF_MAX_PAGES } from './lib/pdf.mjs'; // [fork]
+import { openPdf } from './lib/pdf.mjs'; // [fork]
 import { Adapters, killAll } from './lib/agents.mjs';
 import { UsageMonitor } from './lib/usage.mjs';
 import { usagePollDue } from './lib/usage-gate.mjs'; // [fork]
@@ -189,7 +189,8 @@ const T = {
     blindImage: (about) => `(그림 파일이라 너한텐 직접 안 보여. ${about})`,
     pdfCli: '(PDF는 API로 연결된 멤버만 읽을 수 있어)',
     pdfTooBig: (mb, max) => `(PDF가 ${mb}MB라서 못 열어. ${max}MB까지만 돼)`,
-    pdfTooLong: (n, max) => `(PDF가 ${n}쪽이라서 못 열어. ${max}쪽까지만 돼. 나눠서 올려 달라고 해)`,
+    pdfTooLong: (n, max) => `(PDF가 약 ${n}쪽이라서 못 열어. ${max}쪽까지만 돼. 나눠서 올려 달라고 해)`,
+    pdfFailed: '(PDF를 API에 보냈는데 읽기에 실패했어. 내용은 모르는 거니까 지어내지 마)',
     pdfBad: '(PDF를 못 열어. 암호가 걸렸거나 쪽수를 셀 수 없는 파일이야)',
     historyTitle: (q) => `지난 대화 검색 "${q}"`,
     historyFound: (total, shown) => `${total}개 찾음${total > shown ? `, 최근 ${shown}개만 보여줌` : ''} (▶가 찾은 메시지, 나머지는 앞뒤 대화)`,
@@ -251,7 +252,8 @@ const T = {
     blindImage: (about) => `(It's a picture, so you can't see it directly. ${about})`,
     pdfCli: '(Only members connected by API can read PDFs)',
     pdfTooBig: (mb, max) => `(Can't open this PDF: it's ${mb} MB and the limit is ${max} MB)`,
-    pdfTooLong: (n, max) => `(Can't open this PDF: it has ${n} pages and the limit is ${max}. Ask for it in parts)`,
+    pdfTooLong: (n, max) => `(Can't open this PDF: it has about ${n} pages and the limit is ${max}. Ask for it in parts)`,
+    pdfFailed: "(The PDF was sent but couldn't be read. You don't know what's in it, so don't make it up)",
     pdfBad: "(Can't open this PDF: it has a password or its pages can't be counted)",
     historyTitle: (q) => `Old chat search "${q}"`,
     historyFound: (total, shown) => `${total} found${total > shown ? `, showing the latest ${shown}` : ''} (▶ marks a match, the rest is the chat around it)`,
@@ -313,7 +315,8 @@ const T = {
     blindImage: (about) => `(画像ファイルだから自分には直接見えない。${about})`,
     pdfCli: '(PDFを読めるのはAPIでつながっているメンバーだけ)',
     pdfTooBig: (mb, max) => `(このPDFは${mb}MBあって開けない。${max}MBまで)`,
-    pdfTooLong: (n, max) => `(このPDFは${n}ページあって開けない。${max}ページまで。分けてもらって)`,
+    pdfTooLong: (n, max) => `(このPDFは約${n}ページあって開けない。${max}ページまで。分けてもらって)`,
+    pdfFailed: '(PDFを送ったけど読み取りに失敗した。中身はわからないから作り話はしないで)',
     pdfBad: '(このPDFは開けない。パスワード付きか、ページ数を数えられないファイル)',
     historyTitle: (q) => `過去の会話の検索「${q}」`,
     historyFound: (total, shown) => `${total}件見つかった${total > shown ? `、新しい${shown}件だけ表示` : ''} (▶が見つけたメッセージ、残りは前後の会話)`,
@@ -618,7 +621,7 @@ async function ask(a, reason, openFile, deep = null) {
   const ups = canSee && !openFile ? unseenUploads(a) : [];
   const images = openFile?.image || openFile?.pdf ? [openFile.image || openFile.pdf] : ups.map((m) => store.abs(m.attach.path));
   const attached = new Set(ups.map((m) => m.id));
-  const brief = buildBrief(a.id, cfg, { deep, mode: boostMode(), devOnline: devBridge.online, canSee });
+  const brief = buildBrief(a.id, cfg, { deep, mode: boostMode(), devOnline: devBridge.online, canSee, canReadPdf: adapters.canReadPdf(a.id) });
   const max = adapters.maxPromptChars(a.id) - brief.length - 200;
   const deepWait = !deep && hasBoost(a.id) && boostMode() === 'auto' ? selfBoostWait(a) : 0;
   let hist = cfg.historyForPrompt;
@@ -628,6 +631,7 @@ async function ask(a, reason, openFile, deep = null) {
     if (turn.length <= max || hist <= 8) break;
     hist -= 8;
   }
+  a.histShown = hist; // [fork] history_search skips what the turn already shows
   a.calls++;
   room.calls++;
   const now = Date.now();
@@ -642,18 +646,6 @@ async function ask(a, reason, openFile, deep = null) {
   const act = parseAction(res.text);
   if (!act) store.log(a.id, 'could not parse a JSON action');
   return act;
-}
-
-// [fork] A PDF to send along with the turn, or the reason it can't be opened.
-function openPdf(id, f) {
-  const t = tx();
-  const say = (text) => ({ rel: f.rel, text });
-  if (!adapters.canReadPdf(id)) return say(t.pdfCli);
-  if (f.size > PDF_MAX_BYTES) return say(t.pdfTooBig((f.size / 1048576).toFixed(1), PDF_MAX_BYTES / 1048576));
-  const pages = pdfPages(fs.readFileSync(store.abs(f.rel)));
-  if (!pages) return say(t.pdfBad);
-  if (pages > PDF_MAX_PAGES) return say(t.pdfTooLong(pages, PDF_MAX_PAGES));
-  return { rel: f.rel, pdf: store.abs(f.rel) };
 }
 
 async function runTurn(a) {
@@ -706,9 +698,9 @@ async function runTurn(a) {
     }
     // [fork] history_search: attach old messages that match and ask again (like "open").
     if (act?.history_search && room.running) {
-      const q = String(act.history_search).replace(/\s+/g, ' ').trim().slice(0, 100);
+      const q = [].concat(act.history_search).join(' ').replace(/\s+/g, ' ').trim().slice(0, 100);
       const t = tx();
-      const f = searchHistory(store.messages, q, { skipLast: cfg.historyForPrompt, nameOf: name });
+      const f = searchHistory(store.messages, q, { skipLast: a.histShown, nameOf: name });
       r = await askRouted(a, 'open', { rel: t.historyTitle(q), text: f.total ? `${t.historyFound(f.total, f.shown)}\n${f.text}` : t.historyNone }, deep);
       act = r.act || act;
       deep = r.deep;
@@ -719,7 +711,7 @@ async function runTurn(a) {
         const f = store.readFile(act.open);
         let opened;
         if (f.pdf) {
-          opened = openPdf(a.id, f); // [fork]
+          opened = openPdf(f, store.abs(f.rel), adapters.canReadPdf(a.id), tx()); // [fork]
         } else if (!f.image) {
           const limit = a.id === 'gemini' ? 12000 : 40000;
           opened = { rel: f.rel, text: f.text.length > limit ? f.text.slice(0, limit) + tx().cut(f.text.length - limit) : f.text };
@@ -732,7 +724,12 @@ async function runTurn(a) {
           const about = src?.desc ? t.autoDesc(src.desc) : src?.prompt ? t.artistPrompt(src.prompt) : t.noDesc;
           opened = { rel: f.rel, text: t.blindImage(about) };
         }
-        r = await askRouted(a, 'open', opened, deep);
+        // [fork] A PDF the API refuses (or is too slow on): say so instead of dropping it silently.
+        r = await askRouted(a, 'open', opened, deep).catch((e) => {
+          if (!opened.pdf) throw e;
+          store.log(a.id, `open pdf failed: ${e.message}`);
+          return askRouted(a, 'open', { rel: f.rel, text: tx().pdfFailed }, deep);
+        });
         act = r.act || act;
         deep = r.deep;
       } catch (e) {

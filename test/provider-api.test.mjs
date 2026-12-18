@@ -118,7 +118,7 @@ test('claude: refusal with no text is a failure that names the category', async 
 
 // ---- OpenAI / xAI Responses ----
 
-test('gpt: responses request has store:false (even if asked otherwise), instructions, reasoning, inline photo', async (t) => {
+test('gpt: responses request has store:false (even if asked otherwise), cached brief, reasoning, inline photo', async (t) => {
   const dir = tempDir(t);
   const f = path.join(dir, 'p.png');
   fs.writeFileSync(f, PNG);
@@ -130,8 +130,9 @@ test('gpt: responses request has store:false (even if asked otherwise), instruct
   assert.deepEqual(calls[0].headers, { 'content-type': 'application/json', authorization: `Bearer ${OKEY}` });
   assert.deepEqual(calls[0].body, {
     model: 'gpt-6-sol',
-    input: [{ role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${PNG.toString('base64')}` }, { type: 'input_text', text: 'TURN' }] }],
-    instructions: 'BRIEF', reasoning: { effort: 'low' }, tools: [{ type: 'web_search' }], store: false,
+    input: [{ role: 'developer', content: [{ type: 'input_text', text: 'BRIEF', prompt_cache_breakpoint: { mode: 'explicit' } }] },
+      { role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${PNG.toString('base64')}` }, { type: 'input_text', text: 'TURN' }] }],
+    prompt_cache_options: { mode: 'explicit' }, reasoning: { effort: 'low' }, tools: [{ type: 'web_search' }], store: false,
   });
   assert.deepEqual(r.usage, { input: 20, cached: 4, output: 9, thoughts: 3, tool: 0, total: 29, status: 'completed' });
 });
@@ -146,6 +147,8 @@ test('gpt: incomplete reply with no text fails with the reason', async (t) => {
 test('grok: xAI endpoint, store:false, Bearer key, cost ticks become costUsd', async (t) => {
   const calls = fetchMock(t, respReply({ usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, cost_in_usd_ticks: 25000000 } }));
   const r = await xaiChat({ key: XKEY, model: 'grok-4.7', effort: 'low', system: 'B', prompt: 'T' });
+  assert.equal(calls[0].body.instructions, 'B');
+  assert.equal(calls[0].body.prompt_cache_key, 'room-brief');
   assert.equal(r.ok, true, r.detail);
   assert.equal(calls[0].url, 'https://api.grok.com/v1/responses');
   assert.equal(calls[0].body.store, false);

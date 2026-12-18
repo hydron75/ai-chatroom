@@ -7,11 +7,11 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { json, assertNoBlockedCalls } from '../test-support/gemini-offline-guard.mjs';
 const { searchHistory } = await import('../lib/history-search.mjs');
-const { pdfPages } = await import('../lib/pdf.mjs');
+const { pdfPages, openPdf } = await import('../lib/pdf.mjs');
 const { Store } = await import('../lib/store.mjs');
 const { claudeChat, openaiChat, xaiChat } = await import('../lib/provider-api.mjs');
 const { geminiChat } = await import('../lib/gemini-api.mjs');
-const { buildTurn } = await import('../lib/prompt.mjs');
+const { buildTurn, buildBrief, parseAction } = await import('../lib/prompt.mjs');
 const { Adapters } = await import('../lib/agents.mjs');
 afterEach(assertNoBlockedCalls);
 
@@ -42,7 +42,8 @@ test('history_search: newest 8 hits only, long text cut, decomposed Hangul and p
   assert.deepEqual([r.total, r.shown], [30, 8]);
   assert.ok(r.text.split('\n').every((l) => l.length < 360));
   assert.equal(searchHistory([msg(1, '한잔'.normalize('NFD'))], '한잔').total, 1);
-  assert.equal(searchHistory([msg(1, '', { attach: { path: 'images/a.png', desc: '크리스마스 트리' } })], '트리').total, 1);
+  assert.match(searchHistory([msg(1, '', { attach: { path: 'images/a.png', desc: '크리스마스 트리' } })], '트리').text, /a\.png: 크리스마스 트리/);
+  assert.match(searchHistory([msg(1, `${'가'.repeat(900)} 한잔마을 ${'나'.repeat(900)}`)], '한잔마을').text, /: ….*한잔마을.*…$/);
 });
 
 const pages = (n) => Array.from({ length: n }, () => '<< /Type /Page /Parent 1 0 R >>').join('\n');
@@ -91,4 +92,31 @@ test('PDF goes inline in each API request in its own shape, store stays false', 
 test('only members on an API can read PDFs', (t) => {
   const a = new Adapters(tempDir(t), { agents: { claude: { auth: 'api' }, gpt: {}, grok: { auth: 'api' }, gemini: { auth: 'api' } }, bins: { claude: 'x', codex: 'x', grok: 'x', agy: 'x' } });
   assert.deepEqual(['claude', 'gpt', 'grok', 'gemini'].map((id) => a.canReadPdf(id)), [true, false, true, true]);
+});
+
+test('a reply with only history_search or open is still an action', () => {
+  assert.deepEqual(parseAction('{"history_search":"떡볶이"}'), { history_search: '떡볶이' });
+  assert.deepEqual(parseAction('{"open":"a.pdf"}'), { open: 'a.pdf' });
+});
+
+test('openPdf: file handed over, or the reason it is refused; the brief offers PDFs only to members that can read them', (t) => {
+  const abs = path.join(tempDir(t), 'a.pdf');
+  const texts = { pdfCli: 'CLI', pdfBad: 'BAD', pdfTooBig: (mb, max) => `BIG ${mb}/${max}`, pdfTooLong: (n, max) => `LONG ${n}/${max}` };
+  const open = (n, o = {}) => { fs.writeFileSync(abs, `%PDF-1.4\n${pages(n)}`); return openPdf({ rel: 'a.pdf', size: o.size ?? 10 }, abs, o.can ?? true, texts); };
+  assert.deepEqual(open(50), { rel: 'a.pdf', pdf: abs });
+  assert.deepEqual(open(51), { rel: 'a.pdf', text: 'LONG 51/50' });
+  assert.deepEqual(open(0), { rel: 'a.pdf', text: 'BAD' });
+  assert.deepEqual(open(1, { can: false }), { rel: 'a.pdf', text: 'CLI' });
+  assert.deepEqual(open(1, { size: 11 * 1024 * 1024 }), { rel: 'a.pdf', text: 'BIG 11.0/10' });
+  assert.equal(buildBrief('gpt', {}, { canReadPdf: true }).includes('.pdf'), true);
+  assert.equal(buildBrief('gpt', {}).includes('.pdf'), false);
+});
+
+test('boost turns put no cache marker on the brief', async (t) => {
+  const bodies = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => { bodies.push(init.body); return json({}); });
+  const o = { key: 'FAKE_KEY_FOR_TESTS_ONLY', model: 'm', system: 'BRIEF', prompt: 'TURN', cache: false };
+  await claudeChat(o); await openaiChat(o);
+  assert.equal(bodies.every((b) => b.includes('BRIEF') && !/cache_control|prompt_cache_breakpoint/.test(b)), true);
+  assert.match(bodies[1], /"prompt_cache_options":\{"mode":"explicit"\}/);
 });
