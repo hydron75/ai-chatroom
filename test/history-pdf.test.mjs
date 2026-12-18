@@ -89,7 +89,7 @@ test('PDF goes inline in each API request in its own shape, store stays false', 
   }
   assert.deepEqual(bodies[3].input[0], { type: 'document', mime_type: 'application/pdf', data });
   assert.equal(bodies[3].store, false);
-  assert.deepEqual(bodies[4].contents[0].parts[0], { inlineData: { mimeType: 'application/pdf', data } });
+  assert.deepEqual(bodies[4].contents[0].parts[0], { inlineData: { mimeType: 'application/pdf', data }, documentMetadata: { contentLayers: ['PAGE_IMAGE', 'PAGE_TEXT'] } });
 });
 
 test('only members on an API can read PDFs', (t) => {
