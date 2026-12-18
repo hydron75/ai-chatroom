@@ -216,6 +216,7 @@ const T = {
     slept: () => `💤 ${withJosa(cfg.userName, cfg.userName, '이/가')} 한동안 조용해서 다들 잠들었어. 말 걸면 깨어나.`,
     officeNote: '(글자와 표만 뽑은 거야. 그림·차트는 안 들어 있어)',
     officeEmpty: '(글자가 없는 파일이야)',
+    officeLong: '(아주 긴 파일이라 앞부분만 읽었어)',
     officeBad: '(이 파일을 못 열어. 암호가 걸렸거나 깨졌거나 너무 큰 파일이야. 내용은 모르는 거니까 지어내지 마)',
     docType: 'PDF, DOCX, XLSX, PPTX 문서만 올릴 수 있어',
     docTooBig: (mb) => `문서는 ${mb}MB까지만 돼`,
@@ -286,6 +287,7 @@ const T = {
     slept: () => `💤 Everyone dozed off since ${cfg.userName} went quiet. Say something to wake them up.`,
     officeNote: '(Text and tables only. Pictures and charts are not included)',
     officeEmpty: '(There is no text in this file)',
+    officeLong: '(It is a very long file, so only the first part was read)',
     officeBad: "(Can't open this file: it has a password, is broken, or is too big. You don't know what's in it, so don't make it up)",
     docType: 'Only PDF, DOCX, XLSX and PPTX documents can be uploaded',
     docTooBig: (mb) => `Documents can be up to ${mb}MB`,
@@ -356,6 +358,7 @@ const T = {
     slept: () => `💤 ${cfg.userName}がしばらく静かだったから、みんな寝ちゃった。話しかければ起きるよ。`,
     officeNote: '(文字と表だけを取り出したもの。画像やグラフは入っていない)',
     officeEmpty: '(文字のないファイル)',
+    officeLong: '(とても長いファイルなので、最初の部分だけ読んだ)',
     officeBad: '(このファイルは開けない。パスワード付きか、壊れているか、大きすぎる。中身はわからないから作り話はしないで)',
     docType: 'アップできる文書はPDF、DOCX、XLSX、PPTXだけだよ',
     docTooBig: (mb) => `文書は${mb}MBまでだよ`,
@@ -1196,8 +1199,8 @@ function saveDoc(file) {
   }
   if (store.listFiles().length >= 300) throw new Error(t.imgLimit);
   // Only characters store.safeRel takes; macOS sends Hangul names decomposed.
-  const base = path.basename(String(file.name).normalize('NFC'), path.extname(file.name))
-    .replace(/[^\p{L}\p{N} _.\-()]/gu, '_').replace(/^[. ]+/, '').slice(0, 80).trim() || 'document';
+  const base = [...path.basename(String(file.name).normalize('NFC'), path.extname(file.name))
+    .replace(/[^\p{L}\p{N} _.\-()]/gu, '_').replace(/^[. ]+/, '')].slice(0, 60).join('').trim() || 'document';
   let rel = `files/${base}${ext}`;
   for (let i = 2; fs.existsSync(store.abs(rel)); i++) rel = `files/${base}-${i}${ext}`;
   store.safeRel(rel);
