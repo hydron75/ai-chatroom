@@ -63,7 +63,9 @@ test('spots an undo skipped can be undone once the build on top is gone', () => 
   assert.equal(w.undo('user', a.seq).changes.length, 2);
   assert.throws(() => w.undo('user', a.seq), /이미/);
   w.undo('user', b.seq);
-  assert.equal(w.undo('user', a.seq).changes.length, 1);
+  const rest = w.undo('user', a.seq);
+  assert.equal(rest.changes.length, 1);
+  assert.doesNotMatch(rest.text, /건너뜀/);
   assert.equal(w.blocks.size, 0);
 });
 
