@@ -13,7 +13,7 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 
 ```json
 "agents": {
-  "claude": { "auth": "api", "model": "claude-sonnet-5-5", "effort": "medium", "boost": { "model": "claude-opus-5-5", "effort": "high" } },
+  "claude": { "auth": "api", "model": "claude-sonnet-5-6", "effort": "medium", "boost": { "model": "claude-opus-5-6", "effort": "high" } },
   "gpt":    { "auth": "api", "model": "gpt-6-sol", "effort": "low", "boost": { "model": "gpt-6-astra", "effort": "medium" }, "imageModel": "gpt-image-2.6-flare" },
   "grok":   { "auth": "api", "model": "grok-4.7", "effort": "low", "boost": { "effort": "high" }, "imageModel": "grok-imagine-image-2.0" }
 }
@@ -34,8 +34,8 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 - Grok은 자동 캐시에 `prompt_cache_key`(고정값 `room-brief`)를 붙여 같은 캐시 서버로 보낸다. xAI 공식 권장이지만 매번 적중하지는 않는다(2026-12-18 방 크기 턴 시험: 키가 있으면 5번 중 2번, 없으면 1번).
 - Gemini(Vertex)는 자동 캐시만 있고 4,096토큰 이상 겹쳐야 한다. 브리프가 약 3,600토큰이라 해당되지 않고, 2026-12-18에 9,500토큰으로 늘려 시험해도 적중하지 않았다. Gemini 4는 수동 캐시를 지원하지 않는다.
 - 방 브리프는 system(`system`/`instructions`), 턴은 user 메시지. 사진은 요청에 inline(base64)으로 넣는다. 도구는 `webSearch: true`일 때 각 회사 웹 검색만 켠다(Claude `web_search_20260318` 최대 3회, OpenAI·xAI `web_search`). 로컬 파일·명령 도구는 없다.
-- Claude 별칭: `sonnet`·`opus`·`haiku`·`fable`은 각각 `claude-sonnet-5-5`·`claude-opus-5-5`·`claude-haiku-5-5`·`claude-fable-5-2`로 바꿔 보낸다. effort를 비우면 모델 기본값(Opus 5.5는 medium, Sonnet 5.5는 high).
-- Claude 거절 대비: Opus 5.5·Sonnet 5.5·Fable 등은 `fallbacks: "default"`(베타 `server-side-fallback-2026-07-01`)를 보내, 안전 분류기가 거절하면 API가 같은 호출 안에서 다른 모델로 다시 돌린다. Haiku 5.5는 지원하지 않아 보내지 않는다.
+- Claude 별칭: `sonnet`·`opus`·`haiku`·`fable`은 각각 `claude-sonnet-5-6`·`claude-opus-5-6`·`claude-haiku-5-5`·`claude-fable-5-2`로 바꿔 보낸다. effort를 비우면 모델 기본값(Opus·Sonnet 5.6은 둘 다 medium).
+- Claude 거절 대비: Opus·Sonnet 5.6과 5.5, Fable 등은 `fallbacks: "default"`(베타 `server-side-fallback-2026-07-01`)를 보내, 안전 분류기가 거절하면 API가 같은 호출 안에서 다른 모델로 다시 돌린다(5.6은 `general_harms`·`reasoning_extraction` 거절은 다시 돌리지 않는다). Haiku 5.5는 지원하지 않아 보내지 않는다.
 - max_tokens는 16,000(스트리밍 없이 한 번에 받는 상한).
 - Grok은 API 모드에서 사진을 inline으로 받으므로 `seePhotos` 없이도 사진을 본다(CLI의 read_file 위험이 없다). 그림 참고 시트도 data URL로 보내므로 `imageEdit` 설정과 무관하다. CLI 모드에서는 두 설정을 계속 꺼 둔다.
 - ChatGPT `imageModel`이 CLI 때 값(`gpt-6-luna`처럼 이름에 image가 없는 모델)이면 API 모드에서는 `gpt-image-2.6-flare`를 쓴다.
@@ -60,7 +60,7 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 
 ## 단가 (2026-12-18 공식 문서, 100만 토큰당 USD)
 
-- Claude: `claude-sonnet-5-5` $2 / $10, `claude-opus-5-5` $4 / $20, `claude-haiku-5-5` $0.10 / $0.50. 캐시 읽기는 Opus·Sonnet 5.5에서 입력 단가의 5%.
+- Claude: `claude-sonnet-5-6` $2 / $10, `claude-opus-5-6` $4 / $20, `claude-haiku-5-5` $0.10 / $0.50. 캐시 읽기는 Opus·Sonnet 5.6에서 입력 단가의 5%.
 - xAI: `grok-4.7` $2 / $6(20만 토큰 이하). 그림 `grok-imagine-image-2.0` 장당 $0.04.
 - OpenAI: 모델별 단가는 OpenAI 가격 페이지 기준(이 문서에 적지 않음, 미확인).
 

@@ -68,7 +68,7 @@ test('claude: messages request shape, alias mapped, fallback on, text joined, us
     'content-type': 'application/json', 'x-api-key': AKEY, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01',
   });
   assert.deepEqual(calls[0].body, {
-    model: 'claude-sonnet-5-5', max_tokens: 16000, messages: [{ role: 'user', content: [{ type: 'text', text: 'TURN' }] }],
+    model: 'claude-sonnet-5-6', max_tokens: 16000, messages: [{ role: 'user', content: [{ type: 'text', text: 'TURN' }] }],
     system: [{ type: 'text', text: 'BRIEF', cache_control: { type: 'ephemeral' } }], output_config: { effort: 'high' }, tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 3 }], fallbacks: 'default',
   });
   assert.deepEqual(r.usage, { input: 15, cached: 5, output: 7, thoughts: 0, tool: 1, total: 22, status: 'end_turn' });
@@ -222,7 +222,7 @@ test('adapters: auth "api" members are available without CLIs, Grok can see phot
     const r = await adapters.chat(id, 'BRIEF', 'TURN', { boost: id === 'claude' });
     assert.equal(r.ok, true, r.detail);
   }
-  assert.equal(calls[0].body.model, 'claude-opus-5-5'); // boost model, alias mapped
+  assert.equal(calls[0].body.model, 'claude-opus-5-6'); // boost model, alias mapped
   assert.equal(calls[0].headers['x-api-key'], AKEY);
   assert.equal(calls[1].headers.authorization, `Bearer ${OKEY}`);
   assert.equal(calls[2].headers.authorization, `Bearer ${XKEY}`);
