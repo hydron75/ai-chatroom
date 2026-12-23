@@ -366,3 +366,254 @@ test('K003: a failed API description never falls through to a CLI', async (t) =>
   assert.equal(result.ok, false);
   assert.match(result.detail, /503/);
 });
+
+// [fork] K002/K006/K007: run real turns and the member route with controlled waits.
+import { EventEmitter } from 'node:events';
+import { when } from '../lib/prompt.mjs';
+import { Reminders } from '../lib/reminders.mjs';
+import * as taggedApi from '../lib/gemini-api.mjs';
+
+const { geminiChat, geminiImage, withApiTag, currentApiTag } = taggedApi;
+const memberStart = server.indexOf("if (p === '/api/member')");
+const memberRoute = server.slice(memberStart, server.indexOf('return sendJson(res, 404', memberStart));
+const flushTurn = () => new Promise(setImmediate);
+const reply = (act) => ({ ok: true, text: JSON.stringify(act) });
+
+function cancellationRoom(t, id = 'gemini') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'review-cancel-'));
+  const store = new Store(root);
+  const world = new World(root, [id]);
+  t.after(() => { world.flush(); fs.rmSync(root, { recursive: true, force: true }); });
+  const cfg = {
+    agents: { [id]: { model: 'test', auth: 'api', boost: { model: 'boost' } } },
+    speed: 'normal', boost: { mode: 'auto', selfCooldownSec: 0 }, historyForPrompt: 20, imageCooldownSec: 0,
+  };
+  const adapters = Object.assign(Object.create(Adapters.prototype), { root, cfg, apiKey: () => 'offline' });
+  const noop = () => {};
+  const ctx = {
+    cfg, store, world, fs, path, HOME_DIR: root, AI_IDS: [id], avail: { [id]: true }, adapters,
+    Router, MEMBERS, displayName, canGenerateImage, pick, getLang, buildBrief, buildTurn, parseAction, modelLabel,
+    reminders: new Reminders(root), when, devBridge: { notify: noop }, abortApi, withApiTag, killAll: noop,
+    formatUsageLog: () => '', pushUsageSoon: noop, clearTimeout: noop, setInterval: noop, sendJson: noop,
+    setTimeout(fn, ms) { if (ms === 500) fn(); else ctx.finishTyping = fn; },
+  };
+  const api = runInNewContext(turnCode + `
+    function member(body) { const p = '/api/member', res = {}; ${memberRoute} }
+    ({ agents, startRoom, stopRoom, runTurn, member })`, ctx);
+  api.startRoom();
+  const a = api.agents[id];
+  const run = (...actions) => {
+    adapters.chat = async () => actions.shift() ?? reply({ action: 'pass' });
+    a.reason = 'urgent';
+    return api.runTurn(a);
+  };
+  const cancel = (mode) => {
+    if (mode === 'rejoin') {
+      api.member({ id, enabled: false });
+      api.member({ id, enabled: true });
+    } else {
+      api.stopRoom();
+      if (mode === 'restart') api.startRoom();
+    }
+  };
+  return { ctx, store, world, a, run, cancel };
+}
+
+for (const mode of ['stop', 'restart', 'rejoin']) {
+  test(`K002: ${mode} during typing cancels the message and all remaining actions`, async (t) => {
+    const { ctx, store, world, a, run, cancel } = cancellationRoom(t);
+    let images = 0;
+    ctx.adapters.image = async () => { images++; return failed; };
+    fs.writeFileSync(store.abs('keep.md'), 'keep');
+    fs.writeFileSync(store.abs('src.png'), 'image');
+    const later = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10) + 'T12:00';
+    const pending = run(reply({
+      messages: ['old'], files: [{ op: 'delete', path: 'keep.md' }], show: 'src.png',
+      build: [{ op: 'place', at: [2, 1, 3], block: 'stone' }], schedule: { at: later, text: 'later' },
+      sticker_save: { from: 'src.png', to: 'stickers/copy.png' }, sticker: 'stickers/copy.png', image: 'draw',
+    }));
+    await flushTurn();
+    assert.equal(a.status, 'typing');
+    cancel(mode);
+    const before = store.lastId;
+    ctx.finishTyping();
+    await pending;
+    assert.deepEqual({
+      posts: store.after(before).length, files: store.listFiles().map((f) => f.path).sort(),
+      built: world.blocks.has('2,1,3'), reminders: ctx.reminders.list.length, images,
+    }, { posts: 0, files: ['keep.md', 'src.png'], built: false, reminders: 0, images: 0 });
+    assert.equal(a.busy, false);
+    assert.equal(a.offlineUntil, 0);
+  });
+}
+
+test('K002: a late follow-up cannot react or edit notes after rejoin, but a new turn can', async (t) => {
+  const { store, a, run, cancel } = cancellationRoom(t);
+  const msg = store.addMessage({ from: 'user', text: 'hello' });
+  const action = reply({ react: { id: msg.id, emoji: '👍' }, note_add: 'note' });
+  const later = Promise.withResolvers();
+  const pending = run(reply({ world_look: 'all' }), later.promise);
+  await flushTurn();
+  assert.equal(a.calls, 2);
+  cancel('rejoin');
+  later.resolve(action);
+  await pending;
+  assert.deepEqual(msg.reactions, {});
+  assert.equal(store.readNote(a.id), '');
+  await run(action);
+  assert.deepEqual(msg.reactions, { '👍': [a.id] });
+  assert.equal(store.readNote(a.id).trim(), 'note');
+});
+
+test('K007: cancelling the self-boost lead-in prevents the notice and second call', async (t) => {
+  const { ctx, a, store, run, cancel } = cancellationRoom(t);
+  const pending = run(reply({ boost: 'think', messages: ['wait'] }));
+  await flushTurn();
+  assert.equal(a.status, 'typing');
+  cancel('restart');
+  ctx.finishTyping();
+  await pending;
+  assert.equal(a.calls, 1);
+  assert.equal(store.lastId, 0);
+});
+
+test('K007: a cancelled boost failure cannot start a default-model fallback', async (t) => {
+  const { a, store, run, cancel } = cancellationRoom(t);
+  const later = Promise.withResolvers();
+  const pending = run(reply({ boost: 'think' }), later.promise);
+  await flushTurn();
+  assert.equal(a.calls, 2);
+  cancel('rejoin');
+  const before = store.lastId;
+  later.resolve(failed);
+  await pending;
+  assert.equal(a.calls, 2);
+  assert.equal(store.lastId, before);
+  assert.equal(a.offlineUntil, 0);
+});
+
+for (const result of ['success', 'failure']) {
+  test(`K007: late world shot ${result} after restart cannot save, post or ask again`, async (t) => {
+    const { ctx, a, store, run, cancel } = cancellationRoom(t);
+    const shot = Promise.withResolvers();
+    let started = false;
+    ctx.shootWorld = () => { started = true; return shot.promise; };
+    const pending = run(reply({ world_shot: true }));
+    await flushTurn();
+    assert.ok(started);
+    cancel('restart');
+    if (result === 'success') shot.resolve(Buffer.alloc(12));
+    else shot.reject(new Error('failed'));
+    await pending;
+    assert.deepEqual([a.calls, store.lastId, store.listFiles().length, a.busy], [1, 0, 0, false]);
+  });
+}
+
+test('K007: a cancelled queued shot never starts a browser', async (t) => {
+  const { ctx, store, run, cancel } = cancellationRoom(t);
+  const src = fs.readFileSync(new URL('../lib/worldshot.mjs', import.meta.url), 'utf8');
+  const ahead = Promise.withResolvers();
+  let starts = 0;
+  ctx.shootWorld = runInNewContext(src.slice(src.indexOf('let queue =')).replace('export function', 'function') +
+    '\nqueue = ahead; shootWorld', { ahead: ahead.promise, findBrowser() { starts++; return null; }, tx: () => ({}) });
+  const pending = run(reply({ world_shot: true }));
+  await flushTurn();
+  cancel('rejoin');
+  const before = store.lastId;
+  ahead.resolve();
+  await pending;
+  assert.equal(starts, 0);
+  assert.equal(store.lastId, before);
+});
+
+// [fork] K006: the image outlives its chat turn and even the next turn.
+test('K006: kicking a member aborts its image API and discards a late success after rejoin', async (t) => {
+  const { a, store, run, cancel } = cancellationRoom(t, 'gpt');
+  const response = Promise.withResolvers();
+  let signal;
+  t.mock.method(globalThis, 'fetch', (url, init) => { signal = init.signal; return response.promise; });
+  await run(reply({ image: { prompt: 'draw', save_as: 'stickers/new.png' } }));
+  assert.ok(signal && a.imageBusy && !a.busy);
+  await run(reply({ action: 'pass' }));
+  cancel('rejoin');
+  const before = store.lastId;
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  response.resolve(Response.json({ data: [{ b64_json: png.toString('base64') }] }));
+  await flushTurn();
+  assert.deepEqual([signal.aborted, store.lastId, store.listFiles().length, a.imageBusy], [true, before, 0, false]);
+});
+
+test('K006: a late image rejection after restart is silent and releases the drawing slot', async (t) => {
+  const { ctx, a, store, run, cancel } = cancellationRoom(t);
+  const image = Promise.withResolvers();
+  ctx.adapters.image = () => image.promise;
+  await run(reply({ image: 'draw' }));
+  assert.ok(a.imageBusy);
+  cancel('restart');
+  await run(reply({ action: 'pass' }));
+  const before = store.lastId;
+  image.reject(new Error('cancelled'));
+  await flushTurn();
+  assert.equal(a.imageBusy, false);
+  assert.equal(store.lastId, before);
+});
+
+// [fork] K008: no real credentials, subprocess or HTTP request.
+for (const [kind, call] of [['chat', geminiChat], ['image', geminiImage]]) {
+  test(`K008: cancelling Vertex ${kind} during authentication prevents sending`, async (t) => {
+    let sent = 0;
+    t.mock.method(globalThis, 'fetch', async () => { sent++; return new Response('', { status: 503 }); });
+    const auth = Promise.withResolvers();
+    const vertex = { project: 'offline', getToken: () => auth.promise };
+    const pending = withApiTag('gemini', () => call({ vertex, model: 'test', prompt: 'hello' }));
+    if (kind === 'chat') abortApi('gemini');
+    else abortApi();
+    auth.resolve('offline');
+    const result = await pending;
+    assert.equal(sent, 0);
+    assert.equal(result.cancelled, true);
+  });
+}
+
+// [fork] K006: cover both a late API body and an already-running image CLI.
+test('K006: a cancelled image response cannot write the generator output', async (t) => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-output-'));
+  t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
+  const body = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: true, text: () => body.promise }));
+  const pending = withApiTag('gemini', () => geminiImage({ key: 'offline', prompt: 'draw', outDir }));
+  await flushTurn();
+  abortApi('gemini');
+  const data = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]).toString('base64');
+  body.resolve(JSON.stringify({ steps: [{ type: 'model_output', content: [{ type: 'image', data }] }] }));
+  const result = await pending;
+  assert.deepEqual(fs.readdirSync(outDir), []);
+  assert.equal(result.ok, false);
+});
+
+test('K006: kicking a member stops only its image CLI', async (t) => {
+  const { ctx, run, cancel } = cancellationRoom(t, 'gpt');
+  const src = fs.readFileSync(new URL('../lib/agents.mjs', import.meta.url), 'utf8');
+  const code = src.slice(src.indexOf('export const running ='), src.indexOf('const IMAGE_MIME'));
+  const killed = [];
+  const children = [];
+  const cli = runInNewContext(code.replaceAll('export ', '') + '\n({ run, killAll })', {
+    currentApiTag, Buffer, process: { env: {} }, spawnOpts: {}, setTimeout() {}, clearTimeout() {},
+    spawn() {
+      const child = Object.assign(new EventEmitter(), { pid: children.length + 1, end() {} });
+      child.stdin = child.stdout = child.stderr = child;
+      children.push(child);
+      return child;
+    },
+    killTree(pid) { killed.push(pid); },
+  });
+  ctx.killAll = cli.killAll;
+  ctx.adapters.image = () => cli.run('offline', []);
+  const other = withApiTag('grok', () => cli.run('offline', []));
+  await run(reply({ image: 'draw' }));
+  cancel('rejoin');
+  for (const child of children) child.emit('close', 0);
+  await other;
+  await flushTurn();
+  assert.deepEqual(killed, [2]);
+});

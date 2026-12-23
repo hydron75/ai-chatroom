@@ -182,7 +182,15 @@ function saveSoon() {
 }
 
 const isActive = (id) => room.enabled[id] && avail[id];
-const cancelled = (a) => !room.running || !isActive(a.id); // [fork] room stopped or member removed mid-turn
+// [fork] A restart or rejoin must never revive an old turn, including its background image.
+function turnToken(a) {
+  let stopped = false;
+  return {
+    cancel() { stopped = true; },
+    get cancelled() { return stopped || !room.running || !isActive(a.id); },
+    check() { if (this.cancelled) throw new Error('turn cancelled'); },
+  };
+}
 const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep', 'remind']); // [fork]
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -695,18 +703,20 @@ const turnMeta = (a, deep) => (deep
 
 // ask() on the boost settings, falling back to the default ones if that call fails.
 async function askRouted(a, reason, openFile, deep) {
-  if (!deep) return { act: await ask(a, reason, openFile, null), deep: null };
+  const token = a.turn; // [fork] Check both the primary and fallback replies.
   try {
-    return { act: await ask(a, reason, openFile, deep), deep };
+    const act = await ask(a, reason, openFile, deep);
+    token.check();
+    return { act, deep };
   } catch (e) {
-    if (cancelled(a)) throw e; // [fork] no fallback call for a cancelled turn
+    if (!deep || token.cancelled) throw e; // [fork] no fallback call for a cancelled turn
     const msg = String(e.message || e);
     store.log(a.id, `route BOOST failed -> default ${defaultLabel(a.id)}: ${msg.slice(0, 200)}`);
     console.log(`[route] ${a.id} boost failed, falling back to ${defaultLabel(a.id)}`);
     a.deepNow = false;
     pushMembers();
     if (room.running) post({ from: 'system', kind: 'error', by: a.id, text: tx().boostFail(a.id, /timeout/.test(msg)) });
-    return { act: await ask(a, reason, openFile, null), deep: null };
+    return askRouted(a, reason, openFile, null); // [fork] same cancellation checks
   }
 }
 
@@ -721,6 +731,8 @@ function unseenUploads(a) {
 class ModelCallError extends Error {}
 
 async function ask(a, reason, openFile, deep = null) {
+  const token = a.turn; // [fork] Never build a follow-up from post-cancellation history.
+  token.check();
   const canSee = adapters.canSee(a.id);
   const ups = canSee && !openFile ? unseenUploads(a) : [];
   const images = openFile?.images ? openFile.images : openFile?.image || openFile?.pdf ? [openFile.image || openFile.pdf] : ups.map((m) => store.abs(m.attach.path));
@@ -746,11 +758,13 @@ async function ask(a, reason, openFile, deep = null) {
   // [fork] Include rejected calls as well as failed responses.
   let res;
   try {
+    token.check(); // [fork] immediately before sending any model request
     res = await withApiTag(a.id, () => adapters.chat(a.id, brief, turn, { boost: !!deep, images }));
   } catch (e) {
-    if (e?.cancelled) throw e;
+    if (token.cancelled || e?.cancelled) throw e; // [fork]
     throw new ModelCallError(e?.message || e);
   }
+  token.check(); // [fork] Discard a late result even if the transport ignored cancellation.
   if (!res) throw new ModelCallError('empty reply');
   a.lastMs = res.ms;
   store.log(a.id, `turn reason=${reason} model=${deep ? `${boostLabel(a.id)} BOOST` : defaultLabel(a.id)}${images.length ? ` images=${images.length}` : ''} ms=${res.ms} ok=${res.ok}${formatUsageLog(res.usage)}\n${(res.text || '').slice(0, 4000)}${res.detail ? `\nDETAIL ${res.detail}` : ''}`);
@@ -763,6 +777,7 @@ async function ask(a, reason, openFile, deep = null) {
 }
 
 async function runTurn(a) {
+  const token = a.turn = turnToken(a); // [fork] one token per turn
   const reason = a.reason;
   a.busy = true;
   a.turnReason = reason;
@@ -780,6 +795,7 @@ async function runTurn(a) {
   try {
     if (deep) startDeep(a, deep);
     let r = await askRouted(a, reason, null, deep);
+    token.check(); // [fork]
     // [fork] Close the retry window before any action, lead-in or follow-up.
     if (a.retryable && !r.act) throw new ModelCallError('empty reply');
     a.retryable = false;
@@ -794,8 +810,10 @@ async function runTurn(a) {
         // Let the default model's one-line lead-in ("잠깐, 제대로 답할게") through first.
         const lead = Array.isArray(act.messages) ? act.messages.filter(Boolean).slice(0, 1) : [];
         if (lead.length) spoke = await perform(a, { action: 'say', messages: lead, reply_to: act.reply_to }, snapshot, 'urgent', turnMeta(a, null));
+        token.check(); // [fork] before announcing or requesting a self-boost
         startDeep(a, deep);
         r = await askRouted(a, reason, null, deep);
+        token.check(); // [fork]
         act = r.act;
         deep = r.deep;
       }
@@ -803,8 +821,10 @@ async function runTurn(a) {
     // world_shot: photograph the 3D world, post it, and show it to the member (like "open").
     if (act?.world_shot && room.running) {
       const shot = await takeWorldShot(a.id, act.world_shot);
+      token.check(); // [fork] before sharing the shot with the model
       if (shot) {
         r = await askRouted(a, 'open', adapters.canSee(a.id) ? { rel: shot, image: store.abs(shot) } : { rel: shot, text: tx().shotBlind }, deep);
+        token.check(); // [fork]
         act = r.act || act;
         deep = r.deep;
       }
@@ -813,6 +833,7 @@ async function runTurn(a) {
     // world_look: hand over a text map of the building world and ask again (like "open").
     if (act?.world_look && room.running) {
       r = await askRouted(a, 'open', { rel: tx().worldMap, text: world.look(act.world_look) }, deep);
+      token.check(); // [fork]
       act = r.act || act;
       deep = r.deep;
       if (act) delete act.world_look;
@@ -823,6 +844,7 @@ async function runTurn(a) {
       const t = tx();
       const f = searchHistory(store.messages, q, { skipLast: a.histShown, nameOf: name });
       r = await askRouted(a, 'open', { rel: t.historyTitle(q), text: f.total ? `${t.historyFound(f.total, f.shown)}\n${f.text}` : t.historyNone }, deep);
+      token.check(); // [fork]
       act = r.act || act;
       deep = r.deep;
       if (act) delete act.history_search;
@@ -830,10 +852,11 @@ async function runTurn(a) {
     // [fork] fetch: the text of a page the owner linked to (lib/link-reader.mjs), same way.
     if (act?.fetch && cfg.webSearch && room.running) {
       const page = await openLink([].concat(act.fetch)[0], store.messages, tx());
-      if (cancelled(a)) throw new Error('stopped while reading a link');
+      token.check(); // [fork]
       if (a.id === 'gemini' && !adapters.canReadPdf(a.id)) page.text = page.text.slice(0, 12000); // the CLI takes short prompts only
       store.log(a.id, `fetch ${page.rel}: ${page.text.length} chars`);
       r = await askRouted(a, 'open', page, deep);
+      token.check(); // [fork]
       act = r.act || act;
       deep = r.deep;
       if (act) delete act.fetch;
@@ -861,14 +884,16 @@ async function runTurn(a) {
         }
         // [fork] A PDF the API refuses (or is too slow on): say so instead of dropping it silently.
         r = await askRouted(a, 'open', opened, deep).catch((e) => {
-          if (!(opened.pdf || opened.images) || cancelled(a)) throw e;
+          if (!(opened.pdf || opened.images) || token.cancelled) throw e; // [fork]
           store.log(a.id, `open ${opened.pdf ? 'pdf' : 'pictures'} failed: ${e.message}`);
           if (opened.images) return askRouted(a, 'open', { rel: f.rel, text: shorten(openOffice(f, store.abs(f.rel), tx(), { page: act.open_page }).text) }, deep); // the text alone
           return askRouted(a, 'open', { rel: f.rel, text: tx().pdfFailed }, deep);
         });
+        token.check(); // [fork]
         act = r.act || act;
         deep = r.deep;
       } catch (e) {
+        if (token.cancelled) throw e; // [fork] propagate through the temporary-file cleanup
         store.log(a.id, `open failed: ${e.message}`);
       } finally {
         if (opened?.dir) fs.rm(opened.dir, { recursive: true, force: true, maxRetries: 3 }, () => {}); // [fork]
@@ -876,10 +901,11 @@ async function runTurn(a) {
     }
     // A boosted answer took a while; don't throw it away as stale.
     if (act && room.running && isActive(a.id)) spoke = (await perform(a, act, snapshot, deep ? 'urgent' : reason, turnMeta(a, deep))) || spoke;
+    token.check(); // [fork]
     a.fails = 0;
     a.lastError = '';
   } catch (e) {
-    if (cancelled(a)) { // [fork] cancelled by stopping the room or removing the member
+    if (token.cancelled) { // [fork] cancelled by stopping the room or removing the member
       store.log(a.id, `turn cancelled: ${String(e.message || e).slice(0, 200)}`);
     } else {
       a.fails++;
@@ -907,6 +933,7 @@ async function runTurn(a) {
   store.state.seen[a.id] = a.seen;
   a.lastEnd = Date.now();
   a.idleAt = null;
+  a.turn = null; // [fork] a detached image keeps its own reference
   a.busy = false;
   a.deepNow = false;
   a.turnReason = null;
@@ -923,6 +950,8 @@ function typingDelay(text) {
 // Apply one parsed action. Returns true if the AI said something visible.
 // meta: {model, deep} stamped on the messages this turn posts.
 async function perform(a, act, snapshot, reason, meta = {}) {
+  const token = a.turn; // [fork] reactions and notes precede the first typing delay
+  token.check();
   const id = a.id;
   let visible = false;
 
@@ -952,7 +981,7 @@ async function perform(a, act, snapshot, reason, meta = {}) {
   for (const text of msgs) {
     setStatus(a, 'typing');
     await sleep(typingDelay(text));
-    if (!room.running) break;
+    token.check(); // [fork] stop the entire action, including work after the message loop
     post({ from: id, text, replyTo: first && store.byId.has(replyTo) ? replyTo : undefined, ...meta });
     first = false;
     visible = true;
@@ -1120,6 +1149,8 @@ function saveSticker(from, to, by) {
 // Screenshot of the 3D world for a member (lib/worldshot.mjs). Returns the workspace path
 // of the PNG, or null (the failure is posted to the room).
 async function takeWorldShot(id, req) {
+  const token = agents[id].turn; // [fork] keep the originating turn through the camera queue
+  token.check();
   const v = req && typeof req === 'object' ? req : {};
   const num = (x) => (Number.isFinite(Number(x)) ? Number(x) : undefined);
   const at = Array.isArray(v.at) ? v.at : [v.x, v.z];
@@ -1138,6 +1169,7 @@ async function takeWorldShot(id, req) {
     }
   }
   const opts = {
+    checkTurn: () => token.check(), // [fork]
     night: v.night === true || v.night === 'true' || v.night === 1,
     view: v.view === 'top' ? 'top' : 'iso',
     // orbit camera: look at (at) from dist away, angle around it, pitch above the horizon
@@ -1158,6 +1190,7 @@ async function takeWorldShot(id, req) {
   setStatus(agents[id], 'reading');
   try {
     const png = await shootWorld(HOME_DIR, cfg.port, opts);
+    token.check(); // [fork] before saving or posting
     const d = new Date();
     const p2 = (n) => String(n).padStart(2, '0');
     let rel = `images/world-${id}-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.png`;
@@ -1169,6 +1202,7 @@ async function takeWorldShot(id, req) {
     broadcast('ws', store.listFiles());
     return rel;
   } catch (e) {
+    if (token.cancelled) throw e; // [fork] suppress late camera errors
     store.log(id, `world_shot failed: ${e.message}`);
     post({ from: 'system', kind: 'error', by: id, text: tx().shotFail(id, e.message) });
     return null;
@@ -1197,6 +1231,8 @@ function imageRequest(v) {
 }
 
 async function startImage(a, req) {
+  const token = a.turn; // [fork] another turn may start before the image returns
+  if (token.cancelled) return;
   const { prompt } = req;
   const id = a.id;
   const wait = cfg.imageCooldownSec * 1000 - (Date.now() - a.lastImageAt);
@@ -1204,12 +1240,14 @@ async function startImage(a, req) {
     post({ from: 'system', kind: 'error', by: id, text: tx().cantDraw(id, a.imageBusy, Math.ceil(wait / 1000)) });
     return;
   }
+  a.imageTurn = token; // [fork] still cancellable after runTurn finishes
   a.imageBusy = true;
   pushMembers();
   post({ from: 'system', kind: 'drawing', by: id, text: tx().drawing(id) });
   try {
     const refSheet = req.ref ? sheetOf(req.ref) : null;
-    const res = await adapters.image(id, prompt, { refSheet });
+    const res = await withApiTag(id, () => adapters.image(id, prompt, { refSheet })); // [fork]
+    if (token.cancelled || res.cancelled) return; // [fork] no copies, stickers or posts
     store.log(id, `image ok=${res.ok} ref=${refSheet ? path.basename(refSheet) : '-'} ${res.file || res.detail}`);
     if (res.ok) {
       const d = new Date();
@@ -1234,12 +1272,15 @@ async function startImage(a, req) {
       post({ from: 'system', kind: 'error', by: id, text: tx().drawFail(id) });
     }
   } catch (e) {
+    if (token.cancelled) return; // [fork] no error notice after cancellation
     store.log(id, `image error ${e.message}`);
     post({ from: 'system', kind: 'error', by: id, text: tx().drawFail(id) });
+  } finally { // [fork] release the drawing slot even on cancellation
+    a.imageTurn = null;
+    a.imageBusy = false;
+    a.lastImageAt = Date.now();
+    pushMembers();
   }
-  a.imageBusy = false;
-  a.lastImageAt = Date.now();
-  pushMembers();
 }
 
 // ---------------------------------------------------------------------------
@@ -1271,6 +1312,8 @@ function startRoom() {
 
 // [fork] Cancel both an in-flight attempt and one waiting for back-off, even on a quick restart.
 function cancelTurnRetry(a) {
+  a.turn?.cancel(); // [fork] room stop and member removal both come through here
+  a.imageTurn?.cancel();
   a.retryable = false;
   const retry = turnRetries[a.id];
   if (!retry) return;
@@ -1556,6 +1599,7 @@ async function handleApi(req, res, url) {
         post({ from: 'system', kind: 'join', by: body.id, text: tx().joined(body.id) });
       } else {
         cancelTurnRetry(a); // [fork]
+        killAll(body.id); // [fork] only this member's chat and image CLIs
         abortApi(body.id); // [fork]
         post({ from: 'system', kind: 'leave', by: body.id, text: tx().left(body.id) });
       }
