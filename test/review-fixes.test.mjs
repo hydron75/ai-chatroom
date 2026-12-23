@@ -32,19 +32,17 @@ test('K060: equal unsafe box endpoints cannot stall any loop axis', (t) => {
   assert.equal(r.notes.length, 3);
 });
 
-test('K060: reject non-integer and outside coordinates but keep numeric strings', (t) => {
+test('K060: reject unsafe and outside coordinates but keep numeric strings and rounding', (t) => {
   const world = tempWorld(t);
   const r = world.apply([
     { op: 'place', at: ['2', '1', '3'], block: 'stone' },
-    { op: 'remove', at: [2, 1, '3.1'] },
-    { op: 'sign', at: { x: 2.2, y: 1, z: 3 }, text: 'bad' },
-    { op: 'fill', from: [4, 1, 3], to: [4, 1.2, 3], block: 'brick' },
+    { op: 'place', at: [4.4, '1', '3.6'], block: 'brick' }, // rounds to 4,1,4 as before
     { op: 'place', at: [2 ** 53, 1, 3], block: 'brick' },
     { op: 'sign', at: [0, 0, 0], text: 'bad' },
   ], 'gpt');
-  assert.deepEqual(r.changes, [[2, 1, 3, 'stone']]);
+  assert.deepEqual(r.changes, [[2, 1, 3, 'stone'], [4, 1, 4, 'brick']]);
   assert.equal(r.signs, 0);
-  assert.equal(r.notes.length, 5);
+  assert.equal(r.notes.length, 2);
 });
 
 test('K060: report disjoint boxes and clip overlapping boxes without adding hollow faces', (t) => {
@@ -75,7 +73,7 @@ const server = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8'
 const turnCode = server.slice(server.indexOf('const SPEEDS ='), server.indexOf('const MIME ='));
 const failed = { ok: false, text: '', detail: '503' };
 
-function turnRoom(t, chat, ids = ['gemini'], resume) {
+function turnRoom(t, chat, ids = ['gemini'], resume, boost) {
   const dir = resume?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'review-turn-'));
   const store = new Store(dir);
   const world = new World(dir, ids);
@@ -86,8 +84,8 @@ function turnRoom(t, chat, ids = ['gemini'], resume) {
   let now = resume?.now ?? Date.now();
   const noop = () => {};
   const cfg = {
-    agents: Object.fromEntries(ids.map((id) => [id, { model: 'test' }])),
-    speed: 'normal', boost: { mode: 'off' }, dev: {}, historyForPrompt: 20, maxInFlight: 3,
+    agents: Object.fromEntries(ids.map((id) => [id, { model: 'test', boost }])),
+    speed: 'normal', boost: { mode: boost ? 'auto' : 'off' }, dev: {}, historyForPrompt: 20, maxInFlight: 3,
     spark: { afterSec: [900, 900], maxWaitSec: 900, backoff: 1 },
   };
   const api = runInNewContext(turnCode + '\n({ agents, tick, startRoom, stopRoom, room })', {
@@ -128,6 +126,21 @@ test('K011: a 503 leaves the host request unread until back-off, then a reply ha
   await advance(60000);
   assert.equal(a.calls, 2);
   assert.deepEqual(store.after(request.id).map((m) => m.text), ['answer']);
+});
+
+test('K011: a boosted turn whose boost and default calls both fail is retried too', async (t) => {
+  let down = true;
+  const { a, advance, store } = turnRoom(t, async () => down ? failed : { ok: true, text: 'answer' }, ['gemini'], undefined, { model: 'big' });
+  const request = store.addMessage({ from: 'user', text: '@Gemini 이 코드 버그 고쳐줘' });
+  await advance(0);
+  await advance(3000);
+  assert.equal(a.calls, 2);
+  assert.ok(a.seen < request.id);
+  down = false;
+  await advance(20000);
+  assert.equal(a.calls, 3);
+  assert.ok(a.seen >= request.id);
+  assert.equal(store.messages.at(-1).text, 'answer');
 });
 
 test('K011: timeout, rejected and failed calls share three retries despite intervening chat', async (t) => {

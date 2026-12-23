@@ -797,7 +797,7 @@ async function runTurn(a) {
   let spoke = false;
   // Routing is decided fresh every turn (see lib/router.mjs); no boost unless something asks for it.
   let deep = hasBoost(a.id) ? router.decide(a.id, store, a.seen, boostMode()) : null;
-  a.retryable = !deep && requests.length > 0; // [fork] startDeep already posts a notice
+  a.retryable = requests.length > 0; // [fork] boosted turns too; only their notice repeats
   try {
     if (deep) startDeep(a, deep);
     let r = await askRouted(a, reason, null, deep);
