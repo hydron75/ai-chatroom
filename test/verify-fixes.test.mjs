@@ -22,3 +22,87 @@ test('K027: fenced prose keeps the existing pass and length checks', { timeout: 
   assert.deepEqual(parseAction('```\n' + limit + '\n```'), { action: 'say', messages: [limit], plain: true });
   assert.equal(parseAction('```\n' + limit + 'a\n```'), null);
 });
+
+// [fork] K121/K122: exercise the scheduler and turn history without starting the server.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { Store } from '../lib/store.mjs';
+import { Router } from '../lib/router.mjs';
+import { devChainState } from '../lib/dev.mjs';
+import { DEV, MEMBERS, mentions, atMentions, displayName, canGenerateImage } from '../lib/members.mjs';
+import { buildBrief, buildTurn } from '../lib/prompt.mjs';
+import { pick, getLang } from '../lib/i18n.mjs';
+
+const server = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
+const turnCode = server.slice(server.indexOf('const SPEEDS ='), server.indexOf('const MIME ='));
+
+function noticeRoom(t, failFirst = false) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-notice-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir);
+  let now = Date.now();
+  const turns = [];
+  const chat = async (id, brief, turn) => {
+    turns.push(turn);
+    if (failFirst && turns.length === 1) return { ok: false, text: '', detail: '503' };
+    return { ok: true, text: 'answer' };
+  };
+  const noop = () => {};
+  const { tick, post, startRoom, agents } = runInNewContext(turnCode + '\n({ tick, post, startRoom, agents })', {
+    cfg: {
+      agents: { gemini: { model: 'test' } }, speed: 'normal', maxInFlight: 1, historyForPrompt: 20,
+      boost: { mode: 'off' }, dev: { enabled: true }, spark: { enabled: false },
+    },
+    store, AI_IDS: ['gemini'], avail: { gemini: true }, world: { summary: () => '' }, reminders: { list: [] },
+    Router, DEV, MEMBERS, mentions, atMentions, displayName, canGenerateImage, devChainState, devBridge: { notify: noop },
+    buildBrief, buildTurn, parseAction, pick, getLang,
+    Date: class extends Date { static now() { return now; } },
+    setInterval: noop, clearTimeout: noop, setTimeout: (fn) => fn(),
+    adapters: { chat, canSee: () => true, canReadPdf: () => false, maxPromptChars: () => 100000 },
+    withApiTag: (id, fn) => fn(), formatUsageLog: () => '', pushUsageSoon: noop,
+  }, { timeout: 1000 });
+  startRoom();
+  const advance = async (ms) => {
+    now += ms;
+    tick();
+    await new Promise(setImmediate);
+  };
+  return { post, advance, turns, store, a: agents.gemini };
+}
+
+for (const [kind, by, from] of [['error', 'gemini', 'user'], ['dev', DEV.id, DEV.id]]) {
+  test(`K121/K122: system ${kind} waits for a message from ${from} and stays in history`, { timeout: 3000 }, async (t) => {
+    const { post, advance, turns, a } = noticeRoom(t);
+    post({ from: 'system', kind, by, text: 'notice-only' });
+    await advance(0);
+    assert.equal(a.wakeAt, null);
+    await advance(12000);
+    assert.equal(turns.length, 0);
+    post({ from, text: 'chat-message' });
+    await advance(0);
+    await advance(12000);
+    assert.equal(turns.length, 1);
+    assert.match(turns[0], /notice-only/);
+    assert.match(turns[0], /chat-message/);
+  });
+}
+
+test('K121/K011: an error notice during back-off preserves the host retry', { timeout: 3000 }, async (t) => {
+  const { post, advance, turns, store, a } = noticeRoom(t, true);
+  const request = post({ from: 'user', text: 'host-request' });
+  await advance(0);
+  await advance(3000);
+  assert.equal(store.state.turnRetries.gemini.counts[request.id], 1);
+  post({ from: 'system', kind: 'error', by: 'gemini', text: 'image-failure' });
+  await advance(19999);
+  assert.equal(turns.length, 1);
+  assert.ok(a.seen < request.id);
+  await advance(1);
+  assert.equal(turns.length, 2);
+  assert.match(turns[1], /host-request/);
+  assert.match(turns[1], /image-failure/);
+  assert.equal(store.lastMessage().text, 'answer');
+  assert.equal(store.state.turnRetries.gemini, null);
+});

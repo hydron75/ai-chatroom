@@ -191,7 +191,7 @@ function turnToken(a) {
     check() { if (this.cancelled) throw new Error('turn cancelled'); },
   };
 }
-const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep', 'remind']); // [fork]
+const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep', 'remind', 'error', 'dev']); // [fork] K121/K122
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const name = (id) => displayName(id, cfg.userName);
