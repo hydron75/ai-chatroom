@@ -160,11 +160,12 @@ for (const id of AI_IDS) room.enabled[id] ??= true;
 room.lastUserAt = Date.now();
 room.calls ??= 0;
 store.state.seen ??= {};
+const turnRetries = (store.state.turnRetries ??= {}); // [fork] pending host messages per member
 
 const agents = {};
 for (const id of AI_IDS) {
   agents[id] = {
-    id, busy: false, status: 'idle', seen: store.state.seen[id] ?? store.lastId,
+    id, busy: false, status: 'idle', seen: Math.min(store.state.seen[id] ?? store.lastId, store.lastId), // [fork] skipped lines
     wakeAt: null, reason: null, idleAt: null, idleStreak: 0, lastEnd: 0,
     fails: 0, offlineUntil: 0, lastError: '', imageBusy: false, lastImageAt: 0, calls: 0, lastMs: 0,
     callTimes: [], lastSelfBoostAt: 0, deepNow: false,
@@ -181,7 +182,15 @@ function saveSoon() {
 }
 
 const isActive = (id) => room.enabled[id] && avail[id];
-const cancelled = (a) => !room.running || !isActive(a.id); // [fork] room stopped or member removed mid-turn
+// [fork] A restart or rejoin must never revive an old turn, including its background image.
+function turnToken(a) {
+  let stopped = false;
+  return {
+    cancel() { stopped = true; },
+    get cancelled() { return stopped || !room.running || !isActive(a.id); },
+    check() { if (this.cancelled) throw new Error('turn cancelled'); },
+  };
+}
 const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep', 'remind']); // [fork]
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -552,7 +561,7 @@ function tick() {
       const urgent = fresh.some((m) => isCalled(m, id));
       if (!a.wakeAt || (urgent && a.reason !== 'urgent')) {
         const [lo, hi] = urgent ? [1, 3] : sp.read;
-        a.wakeAt = now + rand(lo, hi) * 1000;
+        a.wakeAt = turnRetries[id] ? now : now + rand(lo, hi) * 1000; // [fork] already waited for offlineUntil
         a.reason = urgent ? 'urgent' : 'new';
       }
     } else if (!a.wakeAt && !sparkOn()) {
@@ -694,18 +703,20 @@ const turnMeta = (a, deep) => (deep
 
 // ask() on the boost settings, falling back to the default ones if that call fails.
 async function askRouted(a, reason, openFile, deep) {
-  if (!deep) return { act: await ask(a, reason, openFile, null), deep: null };
+  const token = a.turn; // [fork] Check both the primary and fallback replies.
   try {
-    return { act: await ask(a, reason, openFile, deep), deep };
+    const act = await ask(a, reason, openFile, deep);
+    token.check();
+    return { act, deep };
   } catch (e) {
-    if (cancelled(a)) throw e; // [fork] no fallback call for a cancelled turn
+    if (!deep || token.cancelled) throw e; // [fork] no fallback call for a cancelled turn
     const msg = String(e.message || e);
     store.log(a.id, `route BOOST failed -> default ${defaultLabel(a.id)}: ${msg.slice(0, 200)}`);
     console.log(`[route] ${a.id} boost failed, falling back to ${defaultLabel(a.id)}`);
     a.deepNow = false;
     pushMembers();
     if (room.running) post({ from: 'system', kind: 'error', by: a.id, text: tx().boostFail(a.id, /timeout/.test(msg)) });
-    return { act: await ask(a, reason, openFile, null), deep: null };
+    return askRouted(a, reason, openFile, null); // [fork] same cancellation checks
   }
 }
 
@@ -716,7 +727,12 @@ function unseenUploads(a) {
     .slice(-3);
 }
 
+// [fork] Only model failures can retry, never prompt preparation or action errors.
+class ModelCallError extends Error {}
+
 async function ask(a, reason, openFile, deep = null) {
+  const token = a.turn; // [fork] Never build a follow-up from post-cancellation history.
+  token.check();
   const canSee = adapters.canSee(a.id);
   const ups = canSee && !openFile ? unseenUploads(a) : [];
   const images = openFile?.images ? openFile.images : openFile?.image || openFile?.pdf ? [openFile.image || openFile.pdf] : ups.map((m) => store.abs(m.attach.path));
@@ -739,17 +755,35 @@ async function ask(a, reason, openFile, deep = null) {
   a.callTimes.push(now);
   pushRoom();
   pushUsageSoon();
-  const res = await withApiTag(a.id, () => adapters.chat(a.id, brief, turn, { boost: !!deep, images })); // [fork] cancellable
+  // [fork] Include rejected calls as well as failed responses.
+  let res;
+  try {
+    token.check(); // [fork] immediately before sending any model request
+    res = await withApiTag(a.id, () => adapters.chat(a.id, brief, turn, { boost: !!deep, images }));
+  } catch (e) {
+    if (token.cancelled || e?.cancelled) throw e; // [fork]
+    throw new ModelCallError(e?.message || e);
+  }
+  token.check(); // [fork] Discard a late result even if the transport ignored cancellation.
+  if (!res) throw new ModelCallError('empty reply');
   a.lastMs = res.ms;
-  store.log(a.id, `turn reason=${reason} model=${deep ? `${boostLabel(a.id)} BOOST` : defaultLabel(a.id)}${images.length ? ` images=${images.length}` : ''} ms=${res.ms} ok=${res.ok}${formatUsageLog(res.usage)}\n${res.text.slice(0, 4000)}${res.detail ? `\nDETAIL ${res.detail}` : ''}`);
-  if (!res.ok) throw new Error(res.detail || 'empty reply');
+  store.log(a.id, `turn reason=${reason} model=${deep ? `${boostLabel(a.id)} BOOST` : defaultLabel(a.id)}${images.length ? ` images=${images.length}` : ''} ms=${res.ms} ok=${res.ok}${formatUsageLog(res.usage)}\n${(res.text || '').slice(0, 4000)}${res.detail ? `\nDETAIL ${res.detail}` : ''}`);
+  if (res.cancelled) a.retryable = false;
+  if (!res.ok) throw new ModelCallError(res.detail || 'empty reply');
   const act = parseAction(res.text);
   if (!act) store.log(a.id, 'could not parse a JSON action');
   else if (act.plain) store.log(a.id, 'no JSON action; posting the plain reply as messages'); // [fork]
   return act;
 }
 
+// [fork] Failed lookups keep only the chat perform() would post, never the attachment or other actions.
+function lookupChat({ action, messages, reply_to, show }) {
+  if (!messages || (action === 'pass' && !show)) return null;
+  return { action: 'say', messages, reply_to };
+}
+
 async function runTurn(a) {
+  const token = a.turn = turnToken(a); // [fork] one token per turn
   const reason = a.reason;
   a.busy = true;
   a.turnReason = reason;
@@ -757,12 +791,18 @@ async function runTurn(a) {
   a.reason = null;
   setStatus(a, 'reading');
   const snapshot = store.lastId;
+  // [fork] Only messages present when this turn started share this attempt.
+  const requests = store.after(a.seen).filter((m) => m.from === 'user');
+  let seen = snapshot, retry = null;
   let spoke = false;
   // Routing is decided fresh every turn (see lib/router.mjs); no boost unless something asks for it.
   let deep = hasBoost(a.id) ? router.decide(a.id, store, a.seen, boostMode()) : null;
+  a.retryable = requests.length > 0; // [fork] boosted turns too; only their notice repeats
   try {
     if (deep) startDeep(a, deep);
     let r = await askRouted(a, reason, null, deep);
+    token.check(); // [fork]
+    a.retryable = false; // [fork] Close the retry window before any action, lead-in or follow-up.
     let act = r.act;
     deep = r.deep;
     const selfAsk = act?.boost ?? act?.deep;
@@ -774,8 +814,10 @@ async function runTurn(a) {
         // Let the default model's one-line lead-in ("잠깐, 제대로 답할게") through first.
         const lead = Array.isArray(act.messages) ? act.messages.filter(Boolean).slice(0, 1) : [];
         if (lead.length) spoke = await perform(a, { action: 'say', messages: lead, reply_to: act.reply_to }, snapshot, 'urgent', turnMeta(a, null));
+        token.check(); // [fork] before announcing or requesting a self-boost
         startDeep(a, deep);
         r = await askRouted(a, reason, null, deep);
+        token.check(); // [fork]
         act = r.act;
         deep = r.deep;
       }
@@ -783,17 +825,20 @@ async function runTurn(a) {
     // world_shot: photograph the 3D world, post it, and show it to the member (like "open").
     if (act?.world_shot && room.running) {
       const shot = await takeWorldShot(a.id, act.world_shot);
+      token.check(); // [fork] before sharing the shot with the model
       if (shot) {
         r = await askRouted(a, 'open', adapters.canSee(a.id) ? { rel: shot, image: store.abs(shot) } : { rel: shot, text: tx().shotBlind }, deep);
-        act = r.act || act;
+        token.check(); // [fork]
+        act = r.act ?? lookupChat(act); // [fork]
         deep = r.deep;
-      }
+      } else act = lookupChat(act); // [fork] no shot to ask about
       if (act) delete act.world_shot;
     }
     // world_look: hand over a text map of the building world and ask again (like "open").
     if (act?.world_look && room.running) {
       r = await askRouted(a, 'open', { rel: tx().worldMap, text: world.look(act.world_look) }, deep);
-      act = r.act || act;
+      token.check(); // [fork]
+      act = r.act ?? lookupChat(act); // [fork]
       deep = r.deep;
       if (act) delete act.world_look;
     }
@@ -803,18 +848,21 @@ async function runTurn(a) {
       const t = tx();
       const f = searchHistory(store.messages, q, { skipLast: a.histShown, nameOf: name });
       r = await askRouted(a, 'open', { rel: t.historyTitle(q), text: f.total ? `${t.historyFound(f.total, f.shown)}\n${f.text}` : t.historyNone }, deep);
-      act = r.act || act;
+      token.check(); // [fork]
+      act = r.act ?? lookupChat(act); // [fork]
       deep = r.deep;
       if (act) delete act.history_search;
     }
     // [fork] fetch: the text of a page the owner linked to (lib/link-reader.mjs), same way.
+    if (act?.fetch && !cfg.webSearch) act = lookupChat(act); // [fork] no lookup possible, so no actions
     if (act?.fetch && cfg.webSearch && room.running) {
       const page = await openLink([].concat(act.fetch)[0], store.messages, tx());
-      if (cancelled(a)) throw new Error('stopped while reading a link');
+      token.check(); // [fork]
       if (a.id === 'gemini' && !adapters.canReadPdf(a.id)) page.text = page.text.slice(0, 12000); // the CLI takes short prompts only
       store.log(a.id, `fetch ${page.rel}: ${page.text.length} chars`);
       r = await askRouted(a, 'open', page, deep);
-      act = r.act || act;
+      token.check(); // [fork]
+      act = r.act ?? lookupChat(act); // [fork]
       deep = r.deep;
       if (act) delete act.fetch;
     }
@@ -841,14 +889,17 @@ async function runTurn(a) {
         }
         // [fork] A PDF the API refuses (or is too slow on): say so instead of dropping it silently.
         r = await askRouted(a, 'open', opened, deep).catch((e) => {
-          if (!(opened.pdf || opened.images) || cancelled(a)) throw e;
+          if (!(opened.pdf || opened.images) || token.cancelled) throw e; // [fork]
           store.log(a.id, `open ${opened.pdf ? 'pdf' : 'pictures'} failed: ${e.message}`);
           if (opened.images) return askRouted(a, 'open', { rel: f.rel, text: shorten(openOffice(f, store.abs(f.rel), tx(), { page: act.open_page }).text) }, deep); // the text alone
           return askRouted(a, 'open', { rel: f.rel, text: tx().pdfFailed }, deep);
         });
-        act = r.act || act;
+        token.check(); // [fork]
+        act = r.act ?? lookupChat(act); // [fork]
         deep = r.deep;
       } catch (e) {
+        if (token.cancelled) throw e; // [fork] propagate through the temporary-file cleanup
+        act = lookupChat(act); // [fork] file access or re-ask failed
         store.log(a.id, `open failed: ${e.message}`);
       } finally {
         if (opened?.dir) fs.rm(opened.dir, { recursive: true, force: true, maxRetries: 3 }, () => {}); // [fork]
@@ -856,10 +907,11 @@ async function runTurn(a) {
     }
     // A boosted answer took a while; don't throw it away as stale.
     if (act && room.running && isActive(a.id)) spoke = (await perform(a, act, snapshot, deep ? 'urgent' : reason, turnMeta(a, deep))) || spoke;
+    token.check(); // [fork]
     a.fails = 0;
     a.lastError = '';
   } catch (e) {
-    if (cancelled(a)) { // [fork] cancelled by stopping the room or removing the member
+    if (token.cancelled) { // [fork] cancelled by stopping the room or removing the member
       store.log(a.id, `turn cancelled: ${String(e.message || e).slice(0, 200)}`);
     } else {
       a.fails++;
@@ -867,14 +919,27 @@ async function runTurn(a) {
       store.log(a.id, `ERROR ${a.lastError}`);
       // back off: 20s, 40s, 80s … up to 5 min
       a.offlineUntil = Date.now() + Math.min(20000 * 2 ** (a.fails - 1), 300000);
+      // [fork] Retain each host message for at most three retries, even as new ones arrive.
+      if (a.retryable && e instanceof ModelCallError) {
+        for (const { id } of requests) {
+          const count = (turnRetries[a.id]?.counts[id] || 0) + 1;
+          if (count > 3) continue;
+          retry ??= { snapshot, counts: {}, fails: a.fails, offlineUntil: a.offlineUntil };
+          retry.counts[id] = count;
+          seen = Math.min(seen, id - 1);
+        }
+      }
     }
   }
   if (reason === 'idle' && !spoke) a.idleStreak++;
   if (reason === 'spark') sparkDone(a, spoke);
   else if (spark.who === a.id) spark.who = null; // the pick got pulled into a normal turn
-  a.seen = Math.max(a.seen, snapshot);
+  turnRetries[a.id] = retry; // [fork] clear on success, cancellation or exhaustion
+  a.seen = Math.max(a.seen, seen);
+  store.state.seen[a.id] = a.seen;
   a.lastEnd = Date.now();
   a.idleAt = null;
+  a.turn = null; // [fork] a detached image keeps its own reference
   a.busy = false;
   a.deepNow = false;
   a.turnReason = null;
@@ -891,6 +956,8 @@ function typingDelay(text) {
 // Apply one parsed action. Returns true if the AI said something visible.
 // meta: {model, deep} stamped on the messages this turn posts.
 async function perform(a, act, snapshot, reason, meta = {}) {
+  const token = a.turn; // [fork] reactions and notes precede the first typing delay
+  token.check();
   const id = a.id;
   let visible = false;
 
@@ -920,7 +987,7 @@ async function perform(a, act, snapshot, reason, meta = {}) {
   for (const text of msgs) {
     setStatus(a, 'typing');
     await sleep(typingDelay(text));
-    if (!room.running) break;
+    token.check(); // [fork] stop the entire action, including work after the message loop
     post({ from: id, text, replyTo: first && store.byId.has(replyTo) ? replyTo : undefined, ...meta });
     first = false;
     visible = true;
@@ -1088,6 +1155,8 @@ function saveSticker(from, to, by) {
 // Screenshot of the 3D world for a member (lib/worldshot.mjs). Returns the workspace path
 // of the PNG, or null (the failure is posted to the room).
 async function takeWorldShot(id, req) {
+  const token = agents[id].turn; // [fork] keep the originating turn through the camera queue
+  token.check();
   const v = req && typeof req === 'object' ? req : {};
   const num = (x) => (Number.isFinite(Number(x)) ? Number(x) : undefined);
   const at = Array.isArray(v.at) ? v.at : [v.x, v.z];
@@ -1106,6 +1175,7 @@ async function takeWorldShot(id, req) {
     }
   }
   const opts = {
+    checkTurn: () => token.check(), // [fork]
     night: v.night === true || v.night === 'true' || v.night === 1,
     view: v.view === 'top' ? 'top' : 'iso',
     // orbit camera: look at (at) from dist away, angle around it, pitch above the horizon
@@ -1126,6 +1196,7 @@ async function takeWorldShot(id, req) {
   setStatus(agents[id], 'reading');
   try {
     const png = await shootWorld(HOME_DIR, cfg.port, opts);
+    token.check(); // [fork] before saving or posting
     const d = new Date();
     const p2 = (n) => String(n).padStart(2, '0');
     let rel = `images/world-${id}-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.png`;
@@ -1137,6 +1208,7 @@ async function takeWorldShot(id, req) {
     broadcast('ws', store.listFiles());
     return rel;
   } catch (e) {
+    if (token.cancelled) throw e; // [fork] suppress late camera errors
     store.log(id, `world_shot failed: ${e.message}`);
     post({ from: 'system', kind: 'error', by: id, text: tx().shotFail(id, e.message) });
     return null;
@@ -1165,6 +1237,8 @@ function imageRequest(v) {
 }
 
 async function startImage(a, req) {
+  const token = a.turn; // [fork] another turn may start before the image returns
+  if (token.cancelled) return;
   const { prompt } = req;
   const id = a.id;
   const wait = cfg.imageCooldownSec * 1000 - (Date.now() - a.lastImageAt);
@@ -1172,12 +1246,14 @@ async function startImage(a, req) {
     post({ from: 'system', kind: 'error', by: id, text: tx().cantDraw(id, a.imageBusy, Math.ceil(wait / 1000)) });
     return;
   }
+  a.imageTurn = token; // [fork] still cancellable after runTurn finishes
   a.imageBusy = true;
   pushMembers();
   post({ from: 'system', kind: 'drawing', by: id, text: tx().drawing(id) });
   try {
     const refSheet = req.ref ? sheetOf(req.ref) : null;
-    const res = await adapters.image(id, prompt, { refSheet });
+    const res = await withApiTag(id, () => adapters.image(id, prompt, { refSheet })); // [fork]
+    if (token.cancelled || res.cancelled) return; // [fork] no copies, stickers or posts
     store.log(id, `image ok=${res.ok} ref=${refSheet ? path.basename(refSheet) : '-'} ${res.file || res.detail}`);
     if (res.ok) {
       const d = new Date();
@@ -1202,12 +1278,15 @@ async function startImage(a, req) {
       post({ from: 'system', kind: 'error', by: id, text: tx().drawFail(id) });
     }
   } catch (e) {
+    if (token.cancelled) return; // [fork] no error notice after cancellation
     store.log(id, `image error ${e.message}`);
     post({ from: 'system', kind: 'error', by: id, text: tx().drawFail(id) });
+  } finally { // [fork] release the drawing slot even on cancellation
+    a.imageTurn = null;
+    a.imageBusy = false;
+    a.lastImageAt = Date.now();
+    pushMembers();
   }
-  a.imageBusy = false;
-  a.lastImageAt = Date.now();
-  pushMembers();
 }
 
 // ---------------------------------------------------------------------------
@@ -1221,8 +1300,9 @@ function startRoom() {
   room.lastUserAt = now;
   for (const id of AI_IDS) {
     const a = agents[id];
-    a.offlineUntil = 0;
-    a.fails = 0;
+    // [fork] Resume pending back-off with the saved read position after a server restart.
+    a.offlineUntil = turnRetries[id]?.offlineUntil ?? 0;
+    a.fails = turnRetries[id]?.fails ?? 0;
     a.idleStreak = 0;
     // someone should speak up soon after the room opens
     a.idleAt = now + rand(4, 25) * 1000;
@@ -1236,9 +1316,25 @@ function startRoom() {
   pushMembers();
 }
 
+// [fork] Cancel both an in-flight attempt and one waiting for back-off, even on a quick restart.
+function cancelTurnRetry(a) {
+  a.turn?.cancel(); // [fork] room stop and member removal both come through here
+  a.imageTurn?.cancel();
+  a.retryable = false;
+  const retry = turnRetries[a.id];
+  if (!retry) return;
+  a.wakeAt = null;
+  a.seen = Math.max(a.seen, retry.snapshot);
+  store.state.seen[a.id] = a.seen;
+  turnRetries[a.id] = null;
+}
+
+const describing = new Set(); // [fork] Invalidate pending photos even on a quick restart.
 function stopRoom(sleeping = false) {
   room.running = false;
   room.sleeping = sleeping;
+  describing.clear();
+  for (const id of AI_IDS) cancelTurnRetry(agents[id]); // [fork]
   killAll();
   abortApi(); // [fork] in-flight API calls too, not only CLI processes
   store.saveState();
@@ -1352,18 +1448,24 @@ function saveDoc(file) {
 // Members without eyes (Grok, Gemini) get a text description of each photo. Their turns
 // wait for it for a little while (see tick) so they don't answer before it exists.
 const DESC_WAIT_MS = 45000;
-const describing = new Set();
+// [fork] Only active members without vision need a description.
+const needsDescription = () => AI_IDS.some((id) => isActive(id) && !adapters.canSee(id));
 async function describeUpload(msg) {
+  if (!needsDescription()) return false;
   describing.add(msg.id);
+  const stillNeeded = () => describing.has(msg.id) && needsDescription();
   try {
-    const res = await adapters.describeImage(store.abs(msg.attach.path));
+    const res = await adapters.describeImage(store.abs(msg.attach.path), stillNeeded);
+    if (res.cancelled || !stillNeeded()) return false;
     store.log('describe', `#${msg.id} ${msg.attach.path} ok=${res.ok} ${res.ok ? res.text : res.detail}`);
     if (res.ok && store.setAttachDesc(msg.id, res.text)) broadcast('msgupdate', msg);
   } catch (e) {
+    if (!stillNeeded()) return false;
     store.log('describe', `#${msg.id} error ${e.message}`);
   } finally {
     describing.delete(msg.id);
   }
+  return true; // [fork] Ordinary failures do not stop backfill.
 }
 const waitingForDesc = (fresh, now) => fresh.some((m) => describing.has(m.id) && now - m.ts < DESC_WAIT_MS);
 
@@ -1456,8 +1558,8 @@ async function handleApi(req, res, url) {
     }
     const replyTo = Number(body.replyTo);
     const msg = post({ from: 'user', text, replyTo: store.byId.has(replyTo) ? replyTo : undefined, attach });
-    if (attach?.upload) describeUpload(msg);
     if (!room.running && room.sleeping) startRoom();
+    if (attach?.upload) describeUpload(msg); // [fork] Check after an automatic wake-up.
     return sendJson(res, 200, { ok: true, msg, running: room.running });
   }
   if (p === '/api/react') {
@@ -1502,6 +1604,8 @@ async function handleApi(req, res, url) {
         a.seen = store.lastId;
         post({ from: 'system', kind: 'join', by: body.id, text: tx().joined(body.id) });
       } else {
+        cancelTurnRetry(a); // [fork]
+        killAll(body.id); // [fork] only this member's chat and image CLIs
         abortApi(body.id); // [fork]
         post({ from: 'system', kind: 'leave', by: body.id, text: tx().left(body.id) });
       }
@@ -1622,8 +1726,11 @@ if (room.running) startRoom();
 // Photos posted before descriptions existed (or while the server was down): describe the
 // last few, one at a time.
 (async () => {
+  if (!needsDescription()) return; // [fork] Skip the scan and stop on cancellation.
   const todo = store.recent(300).filter((m) => m.attach?.upload && !m.attach.desc && fs.existsSync(store.abs(m.attach.path))).slice(-5);
-  for (const m of todo) await describeUpload(m);
+  for (const m of todo) {
+    if (!(await describeUpload(m))) break;
+  }
 })();
 
 setInterval(tick, 500);
