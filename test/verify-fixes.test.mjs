@@ -106,3 +106,33 @@ test('K121/K011: an error notice during back-off preserves the host retry', { ti
   assert.equal(store.lastMessage().text, 'answer');
   assert.equal(store.state.turnRetries.gemini, null);
 });
+
+// [fork] K128: Dates and phone numbers must not trigger an arithmetic boost.
+for (const [text, expected] of [
+  ['2026-12-25에 시간 있어?', null],
+  ['2026/12/25?', null],
+  ['12-25-2026?', null],
+  ['12/25/2026?', null],
+  ['2026.12.25?', null],
+  ['12.25.2026?', null],
+  ['010-1234-5678 맞아?', null],
+  ['12-24~12-26?', null],
+  ['12-24 - 12-26?', null],
+  ['2026-12-24 - 2026-12-26?', null],
+  ['1+2-3?', 'context'],
+  ['12*3+4?', 'context'],
+  ['100-20-5 계산해', 'context'],
+  ['100-20-5?', 'context'],
+  ['1000-20-5?', 'context'],
+  ['3 - 2 - 1?', 'context'],
+  ['20/5/2?', 'context'],
+  ['1/2 - 3/4?', 'context'],
+  ['12.5-2.5+7?', 'context'],
+  ['2026-12-25에 1+2-3은?', 'context'],
+]) {
+  test(`K128: auto boost for "${text}" is ${expected}`, { timeout: 1000 }, () => {
+    const router = new Router({ agents: { gemini: { boost: { model: 'test' } } } });
+    const store = { byId: new Map(), after: () => [{ id: 1, from: 'user', text: `@Gemini ${text}` }] };
+    assert.equal(router.decide('gemini', store, 0, 'auto')?.by ?? null, expected);
+  });
+}
