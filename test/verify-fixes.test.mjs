@@ -505,3 +505,116 @@ test('K082: an earlier send cannot clear a newly dropped attachment', { timeout:
   await sending;
   assert.equal(c.S.pending?.data, 'new');
 });
+
+// [fork] K109: stored ZIP entries for the Office reader, which does not check CRCs.
+import { officeText, openOffice } from '../lib/office.mjs';
+
+function storedOfficeZip(files) {
+  const body = [], directory = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(files)) {
+    const file = Buffer.from(name), data = Buffer.from(content);
+    const local = Buffer.alloc(30), central = Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50);
+    central.writeUInt32LE(0x02014b50);
+    for (const [header, start] of [[local, 18], [central, 20]]) {
+      header.writeUInt32LE(data.length, start);
+      header.writeUInt32LE(data.length, start + 4);
+      header.writeUInt16LE(file.length, start + 8);
+    }
+    central.writeUInt32LE(offset, 42);
+    body.push(local, file, data);
+    directory.push(central, file);
+    offset += local.length + file.length + data.length;
+  }
+  const dir = Buffer.concat(directory), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(Object.keys(files).length, 8);
+  end.writeUInt16LE(Object.keys(files).length, 10);
+  end.writeUInt32LE(dir.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...body, dir, end]);
+}
+
+function pictureDocx(body) {
+  return storedOfficeZip({
+    '_rels/.rels': '<Relationship Id="root" Type="officeDocument" Target="word/document.xml"/>',
+    'word/document.xml': `<w:document><w:body><w:p><w:t>Body</w:t></w:p>${body}</w:body></w:document>`,
+    'word/_rels/document.xml.rels': `<Relationships>
+      <Relationship Id="a" Type="image" Target="media/a.gif"/>
+      <Relationship Id="b" Type="image" Target="media/b.gif"/>
+      <Relationship Id="c" Type="image" Target="media/c.emf"/>
+    </Relationships>`,
+    'word/media/a.gif': 'GIF89a-A', 'word/media/b.gif': 'GIF89a-B', 'word/media/c.emf': 'EMF',
+  });
+}
+
+test('K109: Word omits each nonzero srcRect only within its own picture fill', { timeout: 3000 }, () => {
+  const fill = (id, rect) => `<pic:blipFill><a:blip r:embed="${id}"><a:extLst/></a:blip><a:srcRect ${rect}/></pic:blipFill>`;
+  const file = pictureDocx([
+    fill('a', 'l="123"'), fill('b', 'l="0" t="-0" r="0%" b="0"'),
+    fill('a', 'l="0" t="-12"'), fill('a', "r = '1.5%'"), fill('a', 'b="1"'),
+    '<a:srcRect l="20"/>',
+  ].join(''));
+  const { pics } = officeText(file, { withPictures: true });
+  assert.deepEqual(pics.list.map((p) => p.data.toString()), ['GIF89a-B']);
+  assert.equal(pics.cropped, 4);
+  assert.equal(pics.more, 0);
+});
+
+test('K109: VML crop fractions and fixed-point values exclude originals except all-zero crops', { timeout: 3000 }, () => {
+  const file = pictureDocx(`
+    <v:imagedata r:id="a" cropleft="6554f"/>
+    <v:imagedata r:id="a" croptop="-.125"/>
+    <v:imagedata r:id="a" cropright="25%"/>
+    <v:imagedata r:id="a" cropbottom="1"/>
+    <v:imagedata r:id="b" cropleft="0f" croptop=".0" cropright="0%" cropbottom="0"/>`);
+  const { pics } = officeText(file, { withPictures: true });
+  assert.deepEqual(pics.list.map((p) => p.data.toString()), ['GIF89a-B']);
+  assert.equal(pics.cropped, 4);
+});
+
+test('K109: PowerPoint sends a reused image once on its first uncropped slide', { timeout: 3000 }, () => {
+  const rel = '<Relationship Id="pic" Type="image" Target="../media/shared.gif"/>';
+  const cropped = '<p:blipFill><a:blip r:embed="pic"/><a:srcRect r="500"/></p:blipFill>';
+  const whole = '<p:blipFill><a:blip r:embed="pic"/><a:srcRect/></p:blipFill>';
+  const file = storedOfficeZip({
+    '_rels/.rels': '<Relationship Id="root" Type="officeDocument" Target="ppt/presentation.xml"/>',
+    'ppt/presentation.xml': '<p:presentation><p:sldId r:id="a"/><p:sldId r:id="b"/></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="a" Target="slides/a.xml"/><Relationship Id="b" Target="slides/b.xml"/></Relationships>',
+    'ppt/slides/a.xml': `<p:sld>${cropped}</p:sld>`, 'ppt/slides/_rels/a.xml.rels': rel,
+    'ppt/slides/b.xml': `<p:sld>${cropped}${whole}${whole}${cropped}</p:sld>`, 'ppt/slides/_rels/b.xml.rels': rel,
+    'ppt/media/shared.gif': 'GIF89a-shared',
+  });
+  const { pics } = officeText(file, { withPictures: true });
+  assert.deepEqual(pics.list.map((p) => p.slide), [2]);
+  assert.equal(pics.cropped, 3);
+  const first = officeText(file, { withPictures: true, only: 1 });
+  assert.deepEqual(first.pics.list, []);
+  assert.equal(first.pics.cropped, 1);
+});
+
+test('K109: members get a separate localized crop count alongside other omissions', { timeout: 3000 }, (t) => {
+  const texts = runInNewContext(server.slice(server.indexOf('const T = {'), server.indexOf('const tx =')) + 'T', {}, { timeout: 1000 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-office-'));
+  const previous = getLang();
+  t.after(() => roomI18n.setLang(previous));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const body = `
+    <pic:blipFill><a:blip r:embed="a"/><a:srcRect t="50"/></pic:blipFill>
+    <v:imagedata r:id="b" cropleft="1f"/>`;
+  const abs = path.join(dir, 'pictures.docx');
+  for (const more of [false, true]) {
+    const file = pictureDocx(body + (more ? '<a:blip r:embed="c"/>' : ''));
+    fs.writeFileSync(abs, file);
+    for (const [lang, note] of [['ko', /잘린 그림 2개/], ['en', /2 cropped pictures/i], ['ja', /トリミングされた画像2枚/]]) {
+      roomI18n.setLang(lang);
+      const opened = openOffice({ rel: 'pictures.docx', size: file.length }, abs, texts[lang], { canSee: true });
+      if (opened.dir) t.after(() => fs.rmSync(opened.dir, { recursive: true, force: true }));
+      assert.match(opened.text, note);
+      assert.equal(opened.text.includes(texts[lang].officeMorePics(1)), more);
+      assert.ok(opened.text.endsWith('\nBody'));
+      assert.equal(opened.images, undefined);
+    }
+  }
+});
