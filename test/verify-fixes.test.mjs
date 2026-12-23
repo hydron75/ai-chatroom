@@ -628,3 +628,130 @@ test('K109: members get a separate localized crop count alongside other omission
     }
   }
 });
+
+// [fork] K028: run the real lookup, routing, prompt and posting code offline.
+import { modelLabel } from '../lib/prompt.mjs';
+import { searchHistory } from '../lib/history-search.mjs';
+
+function boostRoom(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-boost-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir);
+  const calls = [], logs = [];
+  store.log = (_, text) => logs.push(text);
+  const noop = () => {};
+  const adapters = { canSee: () => true, canReadPdf: () => false, maxPromptChars: () => 100000 };
+  const { runTurn, startRoom, agents, router } = runInNewContext(turnCode + '\n({ runTurn, startRoom, agents, router })', {
+    cfg: {
+      agents: { gemini: { model: 'base', boost: { model: 'strong' } } },
+      boost: { mode: 'auto', selfCooldownSec: 60 }, historyForPrompt: 1, speed: 'normal',
+    },
+    store, adapters, AI_IDS: ['gemini'], avail: { gemini: true }, reminders: { list: [] },
+    world: { summary: () => '', begin: noop, commit: noop },
+    Router, MEMBERS, displayName, canGenerateImage, pick, getLang, devBridge: { notify: noop },
+    buildBrief, buildTurn, parseAction, modelLabel, searchHistory, openOffice,
+    fs: { ...fs, rm: fs.rmSync }, // Make premature cleanup observable before the next call.
+    setInterval: noop, clearTimeout: noop, setTimeout: (fn) => fn(),
+    withApiTag: (_, fn) => fn(), formatUsageLog: () => '', pushUsageSoon: noop,
+  }, { timeout: 1000 });
+  startRoom();
+  store.addMessage({ from: 'user', text: 'archive entry 731' });
+  store.addMessage({ from: 'user', text: 'hello' });
+  const a = agents.gemini;
+  const run = async (...replies) => {
+    adapters.chat = async (_, brief, turn, { boost, images }) => {
+      calls.push({ boost, turn, images: [...images], data: [...images].map((file) => fs.readFileSync(file, 'utf8')) });
+      const act = replies.shift();
+      if (typeof act === 'function') return { ok: true, text: JSON.stringify(act()) }; // [fork] e.g. cancel mid-turn
+      if (typeof act === 'string') return { ok: true, text: act }; // [fork] raw, possibly unreadable reply
+      return act ? { ok: true, text: JSON.stringify(act) } : { ok: false, detail: 'offline failure' };
+    };
+    a.reason = 'urgent';
+    await runTurn(a);
+    assert.equal(a.lastError, '');
+  };
+  return { store, calls, logs, a, router, run };
+}
+
+test('K028: boost-only after open keeps the document and its temporary pictures through the answer', { timeout: 3000 }, async (t) => {
+  const { store, calls, run } = boostRoom(t);
+  fs.writeFileSync(store.abs('doc.docx'), pictureDocx('<pic:blipFill><a:blip r:embed="a"/></pic:blipFill>'));
+  await run({ open: 'doc.docx' }, { boost: 'inspect' }, { messages: ['result'] });
+  assert.deepEqual(calls.map((c) => c.boost), [false, false, true]);
+  assert.doesNotMatch(calls[0].turn, /Body/);
+  for (const call of calls.slice(1)) {
+    assert.match(call.turn, /Body/);
+    assert.deepEqual(call.data, ['GIF89a-A']);
+  }
+  assert.deepEqual(calls[2].images, calls[1].images);
+  assert.equal(fs.existsSync(path.dirname(calls[1].images[0])), false);
+  assert.equal(store.lastMessage().text, 'result');
+  assert.equal(store.lastMessage().model, 'strong');
+});
+
+test('K028: boost-only after history_search keeps the hit and cannot start another lookup or boost', { timeout: 3000 }, async (t) => {
+  const { store, calls, run } = boostRoom(t);
+  await run({ history_search: 'archive' }, { boost: 'inspect' }, { messages: ['found'], history_search: 'again', boost: 'more' });
+  assert.deepEqual(calls.map((c) => c.boost), [false, false, true]);
+  assert.doesNotMatch(calls[0].turn, /archive entry 731/);
+  for (const call of calls.slice(1)) assert.match(call.turn, /archive entry 731/);
+  assert.equal(store.lastMessage().text, 'found');
+  assert.equal(store.lastMessage().model, 'strong');
+});
+
+test('K028: a follow-up during cooldown logs the request and answers normally', { timeout: 3000 }, async (t) => {
+  const { store, calls, logs, a, run } = boostRoom(t);
+  a.lastSelfBoostAt = Date.now();
+  await run({ history_search: 'archive' }, { boost: 'inspect', messages: ['ordinary'] });
+  assert.deepEqual(calls.map((c) => c.boost), [false, false]);
+  assert.equal(store.lastMessage().text, 'ordinary');
+  assert.ok(logs.some((s) => s.includes('cooling down')));
+});
+
+test('K028: an already boosted turn ignores a follow-up boost request', { timeout: 3000 }, async (t) => {
+  const { store, calls, router, run } = boostRoom(t);
+  router.arm('gemini');
+  await run({ history_search: 'archive' }, { boost: 'again', messages: ['done'] });
+  assert.deepEqual(calls.map((c) => c.boost), [true, true]);
+  assert.equal(store.lastMessage().text, 'done');
+});
+
+test('K028: deep after a lookup posts one lead-in and keeps the lookup on boost failure', { timeout: 3000 }, async (t) => {
+  const { store, calls, run } = boostRoom(t);
+  await run({ history_search: 'archive' }, { deep: 'inspect', messages: ['wait', 'skip'] }, null, { messages: ['fallback'] });
+  assert.deepEqual(calls.map((c) => c.boost), [false, false, true, false]);
+  assert.match(calls[3].turn, /archive entry 731/);
+  assert.deepEqual(store.messages.filter((m) => m.from === 'gemini').map((m) => m.text), ['wait', 'fallback']);
+  assert.equal(store.lastMessage().model, 'base');
+});
+
+test('K028: an unreadable boosted reply keeps the follow-up chat without repeating the lead-in', { timeout: 3000 }, async (t) => {
+  const { store, calls, run } = boostRoom(t);
+  await run({ history_search: 'archive' }, { boost: 'inspect', messages: ['wait', 'rest'], files: [{ op: 'write', path: 'x.md', content: 'x' }] }, '{"messages": [');
+  assert.deepEqual(calls.map((c) => c.boost), [false, false, true]);
+  assert.deepEqual(store.messages.filter((m) => m.from === 'gemini').map((m) => m.text), ['wait', 'rest']);
+  assert.equal(fs.existsSync(store.abs('x.md')), false); // the follow-up's file work is not run
+});
+
+test('K028: cancelling during the follow-up stops the lead-in and the boosted call', { timeout: 3000 }, async (t) => {
+  const { store, calls, a, run } = boostRoom(t);
+  await run({ history_search: 'archive' }, () => { a.turn.cancel(); return { boost: 'inspect', messages: ['wait'] }; });
+  assert.deepEqual(calls.map((c) => c.boost), [false, false]);
+  assert.deepEqual(store.messages.filter((m) => m.from === 'gemini'), []);
+});
+
+test('K028: if both boosted and default calls fail after a lookup, the follow-up chat is kept', { timeout: 3000 }, async (t) => {
+  const { store, calls, run } = boostRoom(t);
+  await run({ history_search: 'archive' }, { boost: 'inspect', messages: ['wait', 'rest'] }, null, null);
+  assert.deepEqual(calls.map((c) => c.boost), [false, false, true, false]);
+  assert.deepEqual(store.messages.filter((m) => m.from === 'gemini').map((m) => m.text), ['wait', 'rest']);
+  assert.equal(store.lastMessage().model, 'base');
+});
+
+test('K028: a recovered chat after an unreadable boosted reply is labelled as the default model', { timeout: 3000 }, async (t) => {
+  const { store, run } = boostRoom(t);
+  await run({ history_search: 'archive' }, { boost: 'inspect', messages: ['wait', 'rest'] }, '{"messages": [');
+  assert.equal(store.lastMessage().text, 'rest');
+  assert.equal(store.lastMessage().model, 'base');
+  assert.ok(!store.lastMessage().deep);
+});
