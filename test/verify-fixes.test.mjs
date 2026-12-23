@@ -358,3 +358,150 @@ test('K120: message, reaction, description and state write failures still throw'
   assert.throws(() => store.setAttachDesc(id, 'photo'));
   assert.throws(() => store.saveState());
 });
+
+// [fork] K082: control shrink/read completion order in the real picker and composer.
+const attachmentCode = [
+  app.slice(app.indexOf('const S ='), app.indexOf("const app = $('#app')")),
+  app.slice(app.indexOf('const UPLOAD_MAX'), app.indexOf('const readAsDataUrl')),
+  app.slice(app.indexOf('async function pickImage'), app.indexOf("$('#attachBtn').onclick")),
+].join('\n');
+const photo = { name: 'old.png', type: 'image/png', size: 50, data: 'old' };
+const largePhoto = { name: 'large.jpg', type: 'image/jpeg', size: 3 * 1024 * 1024 };
+const doc = { name: 'new.pdf', type: 'application/pdf', size: 80, data: 'new' };
+
+function attachmentComposer(lang = 'en') {
+  const input = { value: 'draft', focus() {} };
+  const chip = { append() {} };
+  const requests = [], notices = [], revoked = [];
+  const ctx = {
+    document: { documentElement: { lang } }, input, $: (id) => id === '#attachChip' ? chip : {},
+    extOf: (name) => name.split('.').pop().toLowerCase(), esc: String, size: String, ICON: {},
+    el: () => ({ setAttribute() {} }), autosize() {}, closeMention() {}, clearReply() {},
+    URL: { createObjectURL: () => 'blob:preview', revokeObjectURL: (url) => revoked.push(url) },
+    shrinkImage: async (file) => file.shrink, readAsDataUrl: async (blob) => blob.data,
+    api: (_, body) => { requests.push(body); return { running: true }; },
+    toast: (message) => notices.push(message),
+  };
+  const S = runInNewContext(`${webI18n}\n${attachmentCode}\n${composer}\nS`, ctx, { timeout: 1000 });
+  return Object.assign(ctx, { S, chip, requests, notices, revoked });
+}
+
+test('K082: shrinking replaces the old preview immediately and blocks Send until ready', { timeout: 3000 }, async () => {
+  const c = attachmentComposer();
+  await c.pickImage(photo);
+  const shrink = Promise.withResolvers();
+  const picking = c.pickImage({ ...largePhoto, shrink: shrink.promise });
+  assert.equal(c.S.pending, null);
+  assert.equal(c.chip.hidden, true);
+  assert.deepEqual(c.revoked, ['blob:preview']);
+  await c.send();
+  assert.equal(c.requests.length, 0);
+  assert.equal(c.notices.length, 1);
+  shrink.resolve({ size: 100, data: 'compressed' });
+  await picking;
+  await c.send();
+  assert.equal(c.requests.length, 1);
+  assert.equal(c.requests[0].text, 'draft');
+  assert.equal(c.requests[0].image.data, 'compressed');
+});
+
+test('K082: a document read blocks text-only sends with a localized notice', { timeout: 3000 }, async () => {
+  for (const [lang, script] of [['ko', /[가-힣]/], ['en', /[a-z]/i], ['ja', /[ぁ-ん]/]]) {
+    const c = attachmentComposer(lang);
+    const read = Promise.withResolvers();
+    const picking = c.pickImage({ ...doc, data: read.promise });
+    await c.send();
+    assert.equal(c.requests.length, 0);
+    assert.equal(c.input.value, 'draft');
+    assert.equal(c.notices.length, 1);
+    assert.match(c.notices[0], script);
+    read.resolve('document');
+    await picking;
+    await c.send();
+    assert.equal(c.requests.length, 1);
+    assert.equal(c.requests[0].file.data, 'document');
+  }
+});
+
+test('K082: a late document read cannot overwrite a newer document', { timeout: 3000 }, async () => {
+  const c = attachmentComposer();
+  const read = Promise.withResolvers();
+  const first = c.pickImage({ ...doc, name: 'first.pdf', data: read.promise });
+  await c.pickImage(doc);
+  read.resolve('first');
+  await first;
+  await c.send();
+  assert.equal(c.requests[0].file.data, 'new');
+});
+
+test('K082: a stale image read cannot unblock Send during the latest read', { timeout: 3000 }, async () => {
+  const c = attachmentComposer();
+  const first = c.pickImage(photo);
+  const read = Promise.withResolvers();
+  const last = c.pickImage({ ...doc, data: read.promise });
+  await first;
+  await c.send();
+  assert.equal(c.requests.length, 0);
+  assert.equal(c.S.pending, null);
+  read.resolve('last');
+  await last;
+  assert.equal(c.S.pending.data, 'last');
+});
+
+test('K082: superseded shrinks cannot replace the preview or show an error', { timeout: 3000 }, async () => {
+  for (const result of [photo, null]) {
+    const c = attachmentComposer();
+    const shrink = Promise.withResolvers();
+    const first = c.pickImage({ ...largePhoto, shrink: shrink.promise });
+    await c.pickImage(photo);
+    shrink.resolve(result);
+    await first;
+    assert.equal(c.S.pending.name, photo.name);
+    assert.deepEqual(c.revoked, []);
+    assert.deepEqual(c.notices, []);
+  }
+});
+
+test('K082: rejected picks preserve both ready and in-progress attachments', { timeout: 3000 }, async () => {
+  const c = attachmentComposer();
+  await c.pickImage(photo);
+  const pending = c.S.pending;
+  const invalid = { name: 'bad.txt', type: 'text/plain' };
+  for (const file of [invalid, { ...largePhoto, type: 'image/gif' }, { ...doc, size: 11 * 1024 * 1024 }]) {
+    await c.pickImage(file);
+    assert.equal(c.S.pending, pending);
+  }
+  assert.deepEqual(c.revoked, []);
+  const read = Promise.withResolvers();
+  const picking = c.pickImage({ ...doc, data: read.promise });
+  await c.pickImage(invalid);
+  read.resolve('accepted');
+  await picking;
+  assert.equal(c.S.pending.data, 'accepted');
+});
+
+test('K082: failed preparation releases Send without restoring the previous file', { timeout: 3000 }, async () => {
+  for (const file of [largePhoto, doc]) {
+    const c = attachmentComposer();
+    await c.pickImage(photo);
+    await c.pickImage(file === doc ? { ...doc, data: Promise.reject(new Error('read failed')) } : { ...largePhoto, shrink: null });
+    assert.equal(c.notices.length, 1);
+    await c.send();
+    assert.equal(c.requests.length, 1);
+    assert.equal(c.requests[0].text, 'draft');
+    assert.equal(c.requests[0].image, undefined);
+    assert.equal(c.requests[0].file, undefined);
+  }
+});
+
+test('K082: an earlier send cannot clear a newly dropped attachment', { timeout: 3000 }, async () => {
+  const c = attachmentComposer();
+  await c.pickImage(photo);
+  const response = Promise.withResolvers();
+  c.api = () => response.promise;
+  const sending = c.send();
+  await c.pickImage(doc);
+  response.resolve({ running: true });
+  await sending;
+  assert.equal(c.S.pending?.data, 'new');
+});
