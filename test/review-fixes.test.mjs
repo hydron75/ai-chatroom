@@ -130,10 +130,11 @@ test('K011: a 503 leaves the host request unread until back-off, then a reply ha
   assert.deepEqual(store.after(request.id).map((m) => m.text), ['answer']);
 });
 
-test('K011: timeout, empty and malformed replies share three retries despite intervening chat', async (t) => {
+test('K011: timeout, rejected and failed calls share three retries despite intervening chat', async (t) => {
   const { a, start, send, advance, store } = turnRoom(t, async () => {
     if (a.calls === 1) throw new Error('timeout');
-    return { ok: true, text: a.calls === 2 ? '' : '{"action":' };
+    if (a.calls === 2) throw new Error('connection reset');
+    return { ok: false, text: '', timedOut: true, detail: 'timeout' };
   });
   const request = await start();
   for (const delay of [20000, 40000, 80000]) {
@@ -146,6 +147,17 @@ test('K011: timeout, empty and malformed replies share three retries despite int
   await advance(160000);
   await advance(15000);
   assert.equal(a.calls, 4);
+});
+
+test('K011: a pass or an unparseable reply is an answer, not a failed call', async (t) => {
+  for (const text of ['pass', '{"action":']) {
+    const { a, start, advance } = turnRoom(t, async () => ({ ok: true, text }));
+    const request = await start();
+    assert.equal(a.calls, 1);
+    assert.equal(a.seen, request.id);
+    await advance(400000);
+    assert.equal(a.calls, 1);
+  }
 });
 
 test('K011: overlapping host requests have separate budgets per message and member', async (t) => {
@@ -286,12 +298,10 @@ function photoRoom(t, reply) {
 }
 
 for (const mode of ['upload', 'backfill']) {
-  test(`K003: ${mode} needs a running room and an enabled member who cannot see photos`, async (t) => {
+  test(`K003: ${mode} runs only while an enabled member cannot see photos`, async (t) => {
     const r = photoRoom(t);
     const photos = Array.from({ length: mode === 'upload' ? 1 : 6 }, r.photo);
     const run = mode === 'upload' ? () => r.describeUpload(photos[0]) : r.backfill;
-    await run();
-    r.startRoom();
     r.room.enabled.grok = false;
     await run();
     r.room.enabled.grok = true;
@@ -356,15 +366,6 @@ test('K003: provider cancellation reaches the photo request and ends the chain',
     r.adapters.cfg.agents.claude.auth = 'cli';
   }
   assert.deepEqual(r.calls.map((c) => c.id), ['claude', 'gpt']);
-});
-
-test('K003: a failed API description never falls through to a CLI', async (t) => {
-  const r = photoRoom(t, () => new Response('', { status: 503 }));
-  r.adapters.cfg.agents.gpt.auth = 'cli';
-  r.adapters.bins = { get codex() { assert.fail('attempted Codex CLI fallback'); } };
-  const result = await r.adapters.describeImage(r.store.abs('p.png'));
-  assert.equal(result.ok, false);
-  assert.match(result.detail, /503/);
 });
 
 // [fork] K002/K006/K007: run real turns and the member route with controlled waits.

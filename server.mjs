@@ -802,9 +802,7 @@ async function runTurn(a) {
     if (deep) startDeep(a, deep);
     let r = await askRouted(a, reason, null, deep);
     token.check(); // [fork]
-    // [fork] Close the retry window before any action, lead-in or follow-up.
-    if (a.retryable && !r.act) throw new ModelCallError('empty reply');
-    a.retryable = false;
+    a.retryable = false; // [fork] Close the retry window before any action, lead-in or follow-up.
     let act = r.act;
     deep = r.deep;
     const selfAsk = act?.boost ?? act?.deep;
@@ -1450,7 +1448,7 @@ function saveDoc(file) {
 // wait for it for a little while (see tick) so they don't answer before it exists.
 const DESC_WAIT_MS = 45000;
 // [fork] Only active members without vision need a description.
-const needsDescription = () => room.running && AI_IDS.some((id) => isActive(id) && !adapters.canSee(id));
+const needsDescription = () => AI_IDS.some((id) => isActive(id) && !adapters.canSee(id));
 async function describeUpload(msg) {
   if (!needsDescription()) return false;
   describing.add(msg.id);
