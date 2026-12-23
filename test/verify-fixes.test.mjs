@@ -136,3 +136,81 @@ for (const [text, expected] of [
     assert.equal(router.decide('gemini', store, 0, 'auto')?.by ?? null, expected);
   });
 }
+
+// [fork] K018: exercise the owner send route and composer without a server or browser.
+import * as roomI18n from '../lib/i18n.mjs';
+
+const sendStart = server.indexOf("if (p === '/api/send')");
+const sendRoute = server.slice(sendStart, server.indexOf("if (p === '/api/react')", sendStart));
+const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const composer = app.slice(app.indexOf('async function send()'), app.indexOf("$('#send').onclick"));
+const webI18n = fs.readFileSync(new URL('../public/i18n.js', import.meta.url), 'utf8').replace(/^export /gm, '');
+
+function sendToRoom(body) {
+  const room = { running: true, lastUserAt: 0 };
+  const writes = [];
+  const save = (item) => { writes.push(item); return item; };
+  const response = runInNewContext(`(() => { ${sendRoute} })()`, {
+    p: '/api/send', body, room, Router, ...roomI18n, res: {},
+    sendJson: (_, status, data) => ({ status, ...data }),
+    store: { byId: new Map(), listFiles: () => [] }, post: save, saveUpload: save, saveDoc: save,
+    broadcast() {}, describeUpload() {},
+  }, { timeout: 1000 });
+  return { ...response, writes, room };
+}
+
+async function sendFromWeb(value, lang, pending) {
+  const input = { value };
+  const S = { pending, replyTo: 42, sending: false };
+  const requests = [];
+  const notices = [];
+  await runInNewContext(`${webI18n}\n${composer}\nsend()`, {
+    document: { documentElement: { lang } }, input, S, $: () => ({}),
+    autosize() {}, closeMention() {}, clearReply() { S.replyTo = null; }, clearAttach() { S.pending = null; },
+    api: (_, body) => { requests.push(body); return { running: true }; },
+    toast: (message) => notices.push(message),
+  }, { timeout: 1000 });
+  return { input, S, requests, notices };
+}
+
+const fullMessage = 'a'.repeat(3998) + '😀';
+const longDraft = `  b${fullMessage}\n`;
+
+test('K018: overlong owner messages return 400 before saving text or attachments', { timeout: 3000 }, () => {
+  for (const extra of [{}, { image: { data: 'photo' } }, { file: { data: 'doc' } }]) {
+    const result = sendToRoom({ text: longDraft, ...extra });
+    assert.equal(result.status, 400);
+    assert.match(result.error, /\b4001\b/);
+    assert.match(result.error, /\b4000\b/);
+    assert.equal(result.writes.length, 0);
+    assert.equal(result.room.lastUserAt, 0);
+  }
+});
+
+test('K018: the composer keeps the draft, attachment and reply and shows the localized server notice', { timeout: 3000 }, async (t) => {
+  const previous = getLang();
+  t.after(() => roomI18n.setLang(previous));
+  const pending = { name: 'photo.png', data: 'photo' };
+  for (const [lang, script] of [['ko', /[가-힣]/], ['en', /[a-z]/i], ['ja', /[ぁ-ん]/]]) {
+    roomI18n.setLang(lang);
+    const { input, S, requests, notices } = await sendFromWeb(longDraft, lang, pending);
+    assert.equal(requests.length, 0);
+    assert.equal(input.value, longDraft);
+    assert.equal(S.pending, pending);
+    assert.equal(S.replyTo, 42);
+    assert.deepEqual(notices, [sendToRoom({ text: longDraft }).error]);
+    assert.match(notices[0], script);
+  }
+});
+
+test('K018: both sides accept exactly 4000 UTF-16 units after trimming', { timeout: 3000 }, async () => {
+  const text = ` \n${fullMessage}  `;
+  const { requests, notices } = await sendFromWeb(text, 'en');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].text, fullMessage);
+  assert.equal(notices.length, 0);
+  const result = sendToRoom({ text });
+  assert.equal(result.status, 200);
+  assert.equal(result.writes.length, 1);
+  assert.equal(result.writes[0].text, fullMessage);
+});

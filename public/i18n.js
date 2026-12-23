@@ -165,6 +165,7 @@ const ko = {
   'toast.reactFailed': '반응을 못 보냈어',
   'toast.roomOff': '방이 꺼져 있어서 아무도 못 봐. 켜면 읽을 거야.',
   'toast.sendFailed': '못 보냈어. 서버 확인해줘.',
+  'toast.messageTooLong': '메시지가 {length}자야. {limit}자 이내로 줄여줘.', // [fork]
   'toast.refreshFailed': '새로고침 실패',
 
   // workspace panel
@@ -379,6 +380,7 @@ const en = {
   'toast.reactFailed': 'Couldn’t send the reaction',
   'toast.roomOff': 'The room is off, so nobody will see this. They’ll read it once it’s on.',
   'toast.sendFailed': 'Couldn’t send. Check the server.',
+  'toast.messageTooLong': 'Your message has {length} characters. The limit is {limit}.', // [fork]
   'toast.refreshFailed': 'Refresh failed',
 
   'tab.files': 'Workspace',
@@ -590,6 +592,7 @@ const ja = {
   'toast.reactFailed': 'リアクションを送れませんでした',
   'toast.roomOff': 'ルームがオフなので誰も見ていません。オンにすると読まれます。',
   'toast.sendFailed': '送信できませんでした。サーバーを確認してください。',
+  'toast.messageTooLong': 'メッセージは現在{length}文字です。{limit}文字以内にしてください。', // [fork]
   'toast.refreshFailed': '更新に失敗しました',
 
   'tab.files': 'ワークスペース',

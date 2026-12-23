@@ -839,6 +839,12 @@ async function send() {
   const pending = S.pending;
   if (!text && !pending) return;
   if (S.sending) return;
+  // [fork] Check the trimmed text before clearing the draft.
+  const limit = 4000;
+  if (text.length > limit) {
+    toast(t('toast.messageTooLong', { length: text.length, limit }), 3600);
+    return;
+  }
   const replyTo = S.replyTo;
   input.value = '';
   autosize();

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { setLang, getLang, pick, LANG_DEFAULTS } from './lib/i18n.mjs';
+import { setLang, getLang, pick, LANG_DEFAULTS, messageTooLong } from './lib/i18n.mjs'; // [fork]
 import { Store } from './lib/store.mjs';
 import { searchHistory } from './lib/history-search.mjs'; // [fork]
 import { openPdf, pdfPages, PDF_MAX_BYTES, PDF_MAX_PAGES } from './lib/pdf.mjs'; // [fork]
@@ -1530,7 +1530,10 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true, msg, running: room.running });
   }
   if (p === '/api/send') {
-    let text = String(body.text ?? '').trim().slice(0, 4000);
+    // [fork] Reject long messages before processing commands or saving attachments.
+    let text = String(body.text ?? '').trim();
+    const limit = 4000;
+    if (text.length > limit) return sendJson(res, 400, { error: messageTooLong(text.length, limit) });
     const hasImage = !!body.image?.data;
     const hasFile = !hasImage && !!body.file?.data; // [fork]
     if (!text && !hasImage && !hasFile) return sendJson(res, 400, { error: 'empty' });
