@@ -1280,9 +1280,11 @@ function cancelTurnRetry(a) {
   turnRetries[a.id] = null;
 }
 
+const describing = new Set(); // [fork] Invalidate pending photos even on a quick restart.
 function stopRoom(sleeping = false) {
   room.running = false;
   room.sleeping = sleeping;
+  describing.clear();
   for (const id of AI_IDS) cancelTurnRetry(agents[id]); // [fork]
   killAll();
   abortApi(); // [fork] in-flight API calls too, not only CLI processes
@@ -1397,18 +1399,24 @@ function saveDoc(file) {
 // Members without eyes (Grok, Gemini) get a text description of each photo. Their turns
 // wait for it for a little while (see tick) so they don't answer before it exists.
 const DESC_WAIT_MS = 45000;
-const describing = new Set();
+// [fork] Only active members without vision need a description.
+const needsDescription = () => room.running && AI_IDS.some((id) => isActive(id) && !adapters.canSee(id));
 async function describeUpload(msg) {
+  if (!needsDescription()) return false;
   describing.add(msg.id);
+  const stillNeeded = () => describing.has(msg.id) && needsDescription();
   try {
-    const res = await adapters.describeImage(store.abs(msg.attach.path));
+    const res = await adapters.describeImage(store.abs(msg.attach.path), stillNeeded);
+    if (res.cancelled || !stillNeeded()) return false;
     store.log('describe', `#${msg.id} ${msg.attach.path} ok=${res.ok} ${res.ok ? res.text : res.detail}`);
     if (res.ok && store.setAttachDesc(msg.id, res.text)) broadcast('msgupdate', msg);
   } catch (e) {
+    if (!stillNeeded()) return false;
     store.log('describe', `#${msg.id} error ${e.message}`);
   } finally {
     describing.delete(msg.id);
   }
+  return true; // [fork] Ordinary failures do not stop backfill.
 }
 const waitingForDesc = (fresh, now) => fresh.some((m) => describing.has(m.id) && now - m.ts < DESC_WAIT_MS);
 
@@ -1501,8 +1509,8 @@ async function handleApi(req, res, url) {
     }
     const replyTo = Number(body.replyTo);
     const msg = post({ from: 'user', text, replyTo: store.byId.has(replyTo) ? replyTo : undefined, attach });
-    if (attach?.upload) describeUpload(msg);
     if (!room.running && room.sleeping) startRoom();
+    if (attach?.upload) describeUpload(msg); // [fork] Check after an automatic wake-up.
     return sendJson(res, 200, { ok: true, msg, running: room.running });
   }
   if (p === '/api/react') {
@@ -1668,8 +1676,11 @@ if (room.running) startRoom();
 // Photos posted before descriptions existed (or while the server was down): describe the
 // last few, one at a time.
 (async () => {
+  if (!needsDescription()) return; // [fork] Skip the scan and stop on cancellation.
   const todo = store.recent(300).filter((m) => m.attach?.upload && !m.attach.desc && fs.existsSync(store.abs(m.attach.path))).slice(-5);
-  for (const m of todo) await describeUpload(m);
+  for (const m of todo) {
+    if (!(await describeUpload(m))) break;
+  }
 })();
 
 setInterval(tick, 500);

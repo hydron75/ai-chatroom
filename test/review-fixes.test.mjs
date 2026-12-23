@@ -254,3 +254,115 @@ test('K011: a failed response without text keeps its deadline and retry count ac
   assert.equal(r.a.calls, 3);
   assert.equal(r.a.seen, request.id);
 });
+
+// [fork] K003: run the upload and startup paths with real adapters and an offline transport.
+import { Adapters } from '../lib/agents.mjs';
+import { abortApi } from '../lib/gemini-api.mjs';
+
+function photoRoom(t, reply) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'review-photo-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = new Store(root);
+  fs.writeFileSync(store.abs('p.png'), 'offline photo');
+  const photo = () => store.addMessage({ from: 'user', attach: { path: 'p.png', upload: true } });
+  const cfg = { agents: { claude: { auth: 'api' }, gpt: { auth: 'api' }, grok: {} }, boost: { mode: 'off' } };
+  const adapters = Object.assign(Object.create(Adapters.prototype), { root, cfg, bins: {}, apiKey: () => 'offline' });
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    const id = url.includes('anthropic.com') ? 'claude' : 'gpt';
+    calls.push({ id, signal });
+    await Promise.resolve();
+    signal.throwIfAborted();
+    return reply ? reply(id) : Response.json({ content: [{ type: 'text', text: 'a cat' }] });
+  });
+  const descriptions = server.slice(server.indexOf('const DESC_WAIT_MS'), server.indexOf('function trustedPost('));
+  const startup = server.slice(server.indexOf('// Photos posted before'), server.indexOf('setInterval(tick,'));
+  const api = runInNewContext(turnCode + descriptions + '\nconst backfill = () => ' + startup +
+    '\n({ room, startRoom, stopRoom, describeUpload, backfill })', {
+    cfg, store, fs, adapters, abortApi, Router, MEMBERS, canGenerateImage, getLang, devBridge: {},
+    AI_IDS: Object.keys(cfg.agents), avail: { claude: true, gpt: true, grok: true }, setInterval() {}, killAll() {},
+  });
+  return { ...api, adapters, photo, calls, store };
+}
+
+for (const mode of ['upload', 'backfill']) {
+  test(`K003: ${mode} needs a running room and an enabled member who cannot see photos`, async (t) => {
+    const r = photoRoom(t);
+    const photos = Array.from({ length: mode === 'upload' ? 1 : 6 }, r.photo);
+    const run = mode === 'upload' ? () => r.describeUpload(photos[0]) : r.backfill;
+    await run();
+    r.startRoom();
+    r.room.enabled.grok = false;
+    await run();
+    r.room.enabled.grok = true;
+    r.adapters.cfg.agents.grok.seePhotos = true;
+    await run();
+    assert.equal(r.calls.length, 0);
+    r.adapters.cfg.agents.grok.seePhotos = false;
+    await run();
+    assert.equal(r.calls.length, mode === 'upload' ? 1 : 5);
+    assert.deepEqual(photos.filter((m) => m.attach.desc === 'a cat'), photos.slice(-5));
+  });
+}
+
+test('K003: stopping mid-backfill aborts the request, fallback and remaining photos even on restart', async (t) => {
+  const r = photoRoom(t);
+  const photos = Array.from({ length: 6 }, r.photo);
+  r.startRoom();
+  const pending = r.backfill();
+  r.stopRoom();
+  r.startRoom();
+  await pending;
+  assert.equal(r.calls[0].signal.aborted, true);
+  assert.deepEqual(r.calls.map((c) => c.id), ['claude']);
+  assert.ok(photos.every((m) => !m.attach.desc));
+});
+
+test('K003: a late upload result cannot be saved after a stop and restart', async (t) => {
+  const r = photoRoom(t);
+  const msg = r.photo();
+  r.startRoom();
+  const pending = r.describeUpload(msg);
+  await Promise.resolve(); // the transport has already accepted the response
+  r.stopRoom();
+  r.startRoom();
+  await pending;
+  assert.equal(msg.attach.desc, undefined);
+});
+
+test('K003: only an ordinary failure with a remaining need may fall back to the GPT API', async (t) => {
+  const r = photoRoom(t, (id) => id === 'claude' ? new Response('', { status: 503 }) :
+    Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'a dog' }] }] }));
+  r.startRoom();
+  const pending = r.describeUpload(r.photo());
+  r.room.enabled.grok = false;
+  await pending;
+  assert.deepEqual(r.calls.map((c) => c.id), ['claude']);
+  r.room.enabled.grok = true;
+  const msg = r.photo();
+  await r.describeUpload(msg);
+  assert.deepEqual(r.calls.map((c) => c.id), ['claude', 'claude', 'gpt']);
+  assert.equal(msg.attach.desc, 'a dog');
+});
+
+test('K003: provider cancellation reaches the photo request and ends the chain', async (t) => {
+  const r = photoRoom(t);
+  for (const id of ['claude', 'gpt']) {
+    const pending = r.adapters.describeImage(r.store.abs('p.png'));
+    abortApi(id);
+    const result = await pending;
+    assert.equal(r.calls.at(-1).signal.aborted, true);
+    assert.equal(result.cancelled, true);
+    r.adapters.cfg.agents.claude.auth = 'cli';
+  }
+  assert.deepEqual(r.calls.map((c) => c.id), ['claude', 'gpt']);
+});
+
+test('K003: a failed API description never falls through to a CLI', async (t) => {
+  const r = photoRoom(t, () => new Response('', { status: 503 }));
+  r.adapters.cfg.agents.gpt.auth = 'cli';
+  r.adapters.bins = { get codex() { assert.fail('attempted Codex CLI fallback'); } };
+  const result = await r.adapters.describeImage(r.store.abs('p.png'));
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /503/);
+});
