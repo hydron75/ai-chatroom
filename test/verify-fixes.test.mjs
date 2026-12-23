@@ -264,3 +264,58 @@ test('K010: leaving clears only that member’s schedule and rejoining starts fr
   assert.equal(room.enabled.gpt, true);
   assert.deepEqual([a.seen, a.fails, a.offlineUntil], [lastId, 0, 0]);
 });
+
+// [fork] K005: isolate unhandled stream errors and use an in-memory HTTP socket.
+import { spawnSync } from 'node:child_process';
+
+function checkStaticStream(scenario) {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { once } from 'node:events';
+    import { ServerResponse } from 'node:http';
+    import { PassThrough } from 'node:stream';
+    import { sendValidated } from './lib/static-cache.mjs';
+
+    const file = new PassThrough();
+    const socket = new PassThrough();
+    const res = new ServerResponse({ method: 'GET' });
+    res.assignSocket(socket);
+    sendValidated({ headers: {} }, res, {
+      etag: 'W/"file"', type: 'image/png', size: 4, body: () => file,
+    });
+    ${scenario}
+  `], { cwd: new URL('../', import.meta.url), env: {}, encoding: 'utf8', timeout: 4000, windowsHide: true });
+  assert.ifError(result.error);
+  assert.doesNotMatch(result.stderr, /Unhandled 'error' event/);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+test('K005: a file open error returns 500 without the file length', () => {
+  checkStaticStream(`
+    file.destroy(new Error('open failed'));
+    await once(res, 'finish');
+    assert.equal(res.statusCode, 500);
+    assert.doesNotMatch(socket.read().toString(), /content-length: 4/i);
+  `);
+});
+
+test('K005: a read error after partial output closes the socket', () => {
+  checkStaticStream(`
+    const sent = once(socket, 'readable');
+    file.write('ab');
+    await sent;
+    assert.equal(res.statusCode, 200);
+    file.destroy(new Error('read failed'));
+    await once(res, 'close');
+    assert.equal(socket.destroyed, true);
+    assert.equal(res.writableEnded, false);
+  `);
+});
+
+test('K005: disconnecting before the first byte destroys the file stream', () => {
+  checkStaticStream(`
+    socket.destroy();
+    await once(res, 'close');
+    assert.equal(file.destroyed, true);
+  `);
+});
