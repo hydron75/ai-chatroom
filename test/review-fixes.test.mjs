@@ -735,3 +735,68 @@ test('K066: invalid move coordinates leave the avatar where numeric strings plac
   for (const x of badCoords) assert.equal(world.move('gpt', { x, z: 5 }), false);
   assert.deepEqual(world.avatars.gpt, { x: 12, z: 5 });
 });
+
+// [fork] K064: isolate real spawn failures so an unhandled child error cannot kill the test runner.
+import { spawnSync } from 'node:child_process';
+
+for (const failure of ['non-executable file', 'early exit']) {
+  test(`K064: ${failure} rejects the shot and leaves Node alive`, (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-shot-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'browser.exe');
+    fs.writeFileSync(file, '', { mode: 0o600 });
+    // Node exits immediately on Chrome's unsupported command-line flags.
+    const bin = failure === 'early exit' ? process.execPath : file;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { findBrowser, shootWorld } from './lib/worldshot.mjs';
+      assert.equal(findBrowser(), process.env.CHROME_PATH);
+      await assert.rejects(shootWorld(process.argv[1], 0));
+    `, dir], { cwd: new URL('../', import.meta.url), env: { CHROME_PATH: bin }, encoding: 'utf8', timeout: 4000, windowsHide: true });
+    assert.ifError(result.error);
+    assert.doesNotMatch(result.stderr, /Unhandled 'error' event/);
+    assert.equal(result.status, 0, result.stderr);
+  });
+}
+
+// [fork] K065: drop a pending DevTools request in a real turn, then complete the queued shot.
+for (const event of ['exit', 'close', 'error', 'timeout']) {
+  test(`K065: ${event} during Runtime.evaluate releases the turn and camera queue`, async (t) => {
+    const { ctx, a, run, store } = cancellationRoom(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const src = fs.readFileSync(new URL('../lib/worldshot.mjs', import.meta.url), 'utf8');
+    let child, waiting;
+    ctx.shootWorld = runInNewContext(src.slice(src.indexOf('let queue =')).replace('export function', 'function') +
+      '\nshootWorld', {
+      path, URLSearchParams, Buffer, AbortController, setTimeout, clearTimeout, sleep: async () => {},
+      fs: { ...fs, readFileSync: () => '1234' }, tx: () => ({ devtools: 'disconnected' }),
+      findBrowser: () => 'fake', spawnOpts: {},
+      spawn() { return child = Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null }); },
+      killTree() { child.emit('exit', 0); },
+      fetch: async () => ({ json: async () => [{ type: 'page', webSocketDebuggerUrl: 'ws://fake' }] }),
+      WebSocket: class {
+        constructor() { queueMicrotask(() => this.onopen()); }
+        send(text) {
+          const { id, method } = JSON.parse(text);
+          if (method === 'Runtime.evaluate' && !waiting) { waiting = this; return; }
+          const result = method === 'Page.captureScreenshot' ? { data: 'cG5n' } : { result: { value: true } };
+          this.onmessage({ data: JSON.stringify({ id, result }) });
+        }
+        close() {}
+      },
+    });
+    const turn = run(reply({ world_shot: true }));
+    await flushTurn();
+    assert.ok(waiting && a.busy);
+    const next = ctx.shootWorld(ctx.HOME_DIR, 0);
+    if (event === 'timeout') t.mock.timers.tick(46000);
+    else if (event === 'exit') { child.signalCode = 'SIGTERM'; child.emit('exit', null, 'SIGTERM'); }
+    else waiting[`on${event}`]?.();
+    await flushTurn();
+    assert.equal(a.busy, false);
+    await turn;
+    assert.deepEqual(store.after(0).map((m) => m.kind), ['error']);
+    assert.equal(a.calls, 1);
+    assert.deepEqual(await next, Buffer.from('png'));
+  });
+}
