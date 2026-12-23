@@ -632,11 +632,12 @@ for (const [field, value, failure = 'malformed reply'] of [
   ['world_shot', true],
   ['history_search', 'earlier'],
   ['fetch', 'https://example.invalid/'],
+  ['fetch', 'https://example.invalid/', 'web search off'],
 ]) {
   test(`K001: ${field} with ${failure} keeps chat but discards all first-reply actions`, async (t) => {
     const { ctx, store, world, a, run } = cancellationRoom(t);
     ctx.setTimeout = (fn) => fn();
-    ctx.cfg.webSearch = true;
+    ctx.cfg.webSearch = failure !== 'web search off';
     ctx.searchHistory = searchHistory;
     ctx.openLink = async (rel) => ({ rel, text: 'offline' });
     ctx.shootWorld = async () => {
@@ -660,7 +661,7 @@ for (const [field, value, failure = 'malformed reply'] of [
     const next = failure === 'thrown call' ? Promise.reject(new Error('offline'))
       : failure === 'failed call' ? failed : { ok: true, text: '{"action":' };
     await run(first, next);
-    assert.equal(a.calls, failure === 'missing file' || failure === 'camera error' ? 1 : 2);
+    assert.equal(a.calls, ['missing file', 'camera error', 'web search off'].includes(failure) ? 1 : 2);
     assert.equal(a.lastError, '');
     const chat = store.messages.filter((m) => m.from === a.id && !m.attach?.shot);
     assert.deepEqual(chat.map((m) => [m.text, m.replyTo]), [['first', msg.id]]);
@@ -895,4 +896,29 @@ test('K071: reload current and older worlds but preserve a malformed world as br
     assert.doesNotThrow(() => fresh.summary('gpt', (id) => id));
     fresh.write();
   }
+});
+
+test('K043: a repeated or lower message ID is skipped so later messages stay reachable', (t) => {
+  const dir = storageHome(t);
+  const store = new Store(dir);
+  const [m1, m2, m3] = ['a', 'b', 'c'].map((text) => store.addMessage({ from: 'user', text }));
+  fs.appendFileSync(store.msgFile, JSON.stringify({ ...m2, text: 'dup' }) + '\n' + JSON.stringify({ ...m1, text: 'old' }) + '\n');
+  t.mock.method(console, 'warn', () => {});
+  const loaded = new Store(dir);
+  assert.deepEqual(loaded.after(2).map((m) => m.text), ['c']);
+  assert.equal(loaded.byId.get(2).text, 'b');
+  assert.equal(loaded.lastId, m3.id);
+});
+
+test('K043: a read position past the last valid message is pulled back on load', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-seen-'));
+  const first = new Store(dir);
+  first.addMessage({ from: 'gpt', text: 'earlier' });
+  first.state.seen = { gemini: 50 };
+  first.saveState();
+  const r = turnRoom(t, async () => ({ ok: true, text: 'answer' }), ['gemini'], { dir, now: Date.now() });
+  t.after(() => { r.world.flush(); fs.rmSync(dir, { recursive: true, force: true }); });
+  assert.equal(r.a.seen, r.store.lastId);
+  await r.start();
+  assert.equal(r.a.calls, 1);
 });

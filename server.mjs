@@ -165,7 +165,7 @@ const turnRetries = (store.state.turnRetries ??= {}); // [fork] pending host mes
 const agents = {};
 for (const id of AI_IDS) {
   agents[id] = {
-    id, busy: false, status: 'idle', seen: store.state.seen[id] ?? store.lastId,
+    id, busy: false, status: 'idle', seen: Math.min(store.state.seen[id] ?? store.lastId, store.lastId), // [fork] skipped lines
     wakeAt: null, reason: null, idleAt: null, idleStreak: 0, lastEnd: 0,
     fails: 0, offlineUntil: 0, lastError: '', imageBusy: false, lastImageAt: 0, calls: 0, lastMs: 0,
     callTimes: [], lastSelfBoostAt: 0, deepNow: false,
@@ -854,6 +854,7 @@ async function runTurn(a) {
       if (act) delete act.history_search;
     }
     // [fork] fetch: the text of a page the owner linked to (lib/link-reader.mjs), same way.
+    if (act?.fetch && !cfg.webSearch) act = lookupChat(act); // [fork] no lookup possible, so no actions
     if (act?.fetch && cfg.webSearch && room.running) {
       const page = await openLink([].concat(act.fetch)[0], store.messages, tx());
       token.check(); // [fork]
