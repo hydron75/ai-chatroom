@@ -776,6 +776,12 @@ async function ask(a, reason, openFile, deep = null) {
   return act;
 }
 
+// [fork] Failed lookups keep only the chat perform() would post, never the attachment or other actions.
+function lookupChat({ action, messages, reply_to, show }) {
+  if (!messages || (action === 'pass' && !show)) return null;
+  return { action: 'say', messages, reply_to };
+}
+
 async function runTurn(a) {
   const token = a.turn = turnToken(a); // [fork] one token per turn
   const reason = a.reason;
@@ -825,16 +831,16 @@ async function runTurn(a) {
       if (shot) {
         r = await askRouted(a, 'open', adapters.canSee(a.id) ? { rel: shot, image: store.abs(shot) } : { rel: shot, text: tx().shotBlind }, deep);
         token.check(); // [fork]
-        act = r.act || act;
+        act = r.act ?? lookupChat(act); // [fork]
         deep = r.deep;
-      }
+      } else act = lookupChat(act); // [fork] no shot to ask about
       if (act) delete act.world_shot;
     }
     // world_look: hand over a text map of the building world and ask again (like "open").
     if (act?.world_look && room.running) {
       r = await askRouted(a, 'open', { rel: tx().worldMap, text: world.look(act.world_look) }, deep);
       token.check(); // [fork]
-      act = r.act || act;
+      act = r.act ?? lookupChat(act); // [fork]
       deep = r.deep;
       if (act) delete act.world_look;
     }
@@ -845,7 +851,7 @@ async function runTurn(a) {
       const f = searchHistory(store.messages, q, { skipLast: a.histShown, nameOf: name });
       r = await askRouted(a, 'open', { rel: t.historyTitle(q), text: f.total ? `${t.historyFound(f.total, f.shown)}\n${f.text}` : t.historyNone }, deep);
       token.check(); // [fork]
-      act = r.act || act;
+      act = r.act ?? lookupChat(act); // [fork]
       deep = r.deep;
       if (act) delete act.history_search;
     }
@@ -857,7 +863,7 @@ async function runTurn(a) {
       store.log(a.id, `fetch ${page.rel}: ${page.text.length} chars`);
       r = await askRouted(a, 'open', page, deep);
       token.check(); // [fork]
-      act = r.act || act;
+      act = r.act ?? lookupChat(act); // [fork]
       deep = r.deep;
       if (act) delete act.fetch;
     }
@@ -890,10 +896,11 @@ async function runTurn(a) {
           return askRouted(a, 'open', { rel: f.rel, text: tx().pdfFailed }, deep);
         });
         token.check(); // [fork]
-        act = r.act || act;
+        act = r.act ?? lookupChat(act); // [fork]
         deep = r.deep;
       } catch (e) {
         if (token.cancelled) throw e; // [fork] propagate through the temporary-file cleanup
+        act = lookupChat(act); // [fork] file access or re-ask failed
         store.log(a.id, `open failed: ${e.message}`);
       } finally {
         if (opened?.dir) fs.rm(opened.dir, { recursive: true, force: true, maxRetries: 3 }, () => {}); // [fork]

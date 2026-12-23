@@ -617,3 +617,121 @@ test('K006: kicking a member stops only its image CLI', async (t) => {
   await flushTurn();
   assert.deepEqual(killed, [2]);
 });
+
+// [fork] K001: only chat may survive a failed lookup or an unusable second reply.
+import { searchHistory } from '../lib/history-search.mjs';
+
+for (const [field, value, failure = 'malformed reply'] of [
+  ['open', 'missing.md', 'missing file'],
+  ['open', 'keep.md', 'failed call'],
+  ['open', 'keep.md', 'thrown call'],
+  ['open', 'keep.md'],
+  ['world_look', { y: 1 }],
+  ['world_shot', true, 'camera error'],
+  ['world_shot', true],
+  ['history_search', 'earlier'],
+  ['fetch', 'https://example.invalid/'],
+]) {
+  test(`K001: ${field} with ${failure} keeps chat but discards all first-reply actions`, async (t) => {
+    const { ctx, store, world, a, run } = cancellationRoom(t);
+    ctx.setTimeout = (fn) => fn();
+    ctx.cfg.webSearch = true;
+    ctx.searchHistory = searchHistory;
+    ctx.openLink = async (rel) => ({ rel, text: 'offline' });
+    ctx.shootWorld = async () => {
+      if (failure === 'camera error') throw new Error('offline');
+      return Buffer.alloc(1);
+    };
+    let images = 0;
+    ctx.adapters.image = async () => { images++; return failed; };
+    const msg = store.addMessage({ from: 'user', text: 'hello' });
+    fs.writeFileSync(store.abs('keep.md'), 'keep');
+    world.begin(a.id);
+    world.apply({ at: [1, 1, 1], block: 'stone' }, a.id);
+    world.commit();
+    const later = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10) + 'T12:00';
+    const first = reply({
+      [field]: value, messages: ['first'], reply_to: msg.id, show: 'keep.md',
+      files: [{ op: 'delete', path: 'keep.md' }], react: { id: msg.id, emoji: '👍' }, note_add: 'bad',
+      build_undo: true, build: [{ at: [2, 1, 3], block: 'brick' }], move: [3, 4],
+      schedule: { at: later, text: 'later' }, image: 'draw',
+    });
+    const next = failure === 'thrown call' ? Promise.reject(new Error('offline'))
+      : failure === 'failed call' ? failed : { ok: true, text: '{"action":' };
+    await run(first, next);
+    assert.equal(a.calls, failure === 'missing file' || failure === 'camera error' ? 1 : 2);
+    assert.equal(a.lastError, '');
+    const chat = store.messages.filter((m) => m.from === a.id && !m.attach?.shot);
+    assert.deepEqual(chat.map((m) => [m.text, m.replyTo]), [['first', msg.id]]);
+    assert.deepEqual({
+      kept: fs.existsSync(store.abs('keep.md')), reactions: msg.reactions, note: store.readNote(a.id),
+      blocks: [...world.blocks], position: world.avatars[a.id], reminders: ctx.reminders.list.length, images,
+    }, { kept: true, reactions: {}, note: '', blocks: [['1,1,1', 'stone']], position: { x: 6, z: 6 }, reminders: 0, images: 0 });
+  });
+}
+
+test('K001: a nested lookup drops its own actions and a valid follow-up alone takes effect', async (t) => {
+  const { ctx, a, store, run } = cancellationRoom(t);
+  ctx.setTimeout = (fn) => fn();
+  const first = reply({ world_look: {}, messages: ['first'], note_add: 'bad' });
+  await run(first, Promise.reject(new Error('offline')));
+  assert.equal(a.lastError, 'offline');
+  await run(first, reply({ action: 'pass' }));
+  await run(first, reply({ open: 'missing.md', messages: 'second', note_add: 'bad' }));
+  await run(first, reply({ messages: ['final'], note_add: 'ok' }));
+  assert.deepEqual(store.messages.filter((m) => m.from === a.id).map((m) => m.text), ['second', 'final']);
+  assert.equal(store.readNote(a.id).trim(), 'ok');
+});
+
+// [fork] K066: scalar coordinates must not turn into 0 or 1 by implicit conversion.
+const badCoords = [null, '', '  ', false, true, [], [1]];
+
+test('K066: bad points and box endpoints cannot erase blocks or signs or create undo entries', (t) => {
+  const world = tempWorld(t);
+  world.begin('gpt');
+  world.apply([
+    { op: 'fill', from: ['0', '1', '5'], to: ['1', '1', '5'], block: 'stone' },
+    { op: 'sign', at: [0, 1, 5], text: 'zero' }, { op: 'sign', at: [1, 1, 5], text: 'one' },
+  ], 'gpt');
+  world.commit();
+  world.begin('gpt');
+  const ops = badCoords.flatMap((x) => [
+    { op: 'remove', at: [x, 1, 5] },
+    { op: 'sign', at: { x, y: 1, z: 5 }, text: 'bad' },
+    { op: 'remove', from: [x, 1, 5], to: [1, 1, 5] },
+    { op: 'fill', from: [0, 1, 5], to: [x, 1, 5], block: 'brick' },
+  ]);
+  const r = world.apply(ops, 'gpt');
+  assert.equal(r.notes.length, ops.length);
+  assert.deepEqual(r.changes, []);
+  assert.equal(r.signs, 0);
+  assert.equal(world.commit(), null);
+  assert.deepEqual([...world.blocks], [['0,1,5', 'stone'], ['1,1,5', 'stone']]);
+  assert.deepEqual(Object.values(world.signs).map((s) => s.text), ['zero', 'one']);
+  assert.equal(world.undo('gpt').changes.length, 2);
+});
+
+test('K066: undo skips empty coordinate components in history while restoring valid cells', (t) => {
+  const world = tempWorld(t);
+  world.history.add({ by: 'gpt', items: [
+    ['b', ',1,5', 'brick', null], ['s', '1,1, ', { text: 'bad' }, null], ['b', '12,1,5', 'stone', null],
+  ] });
+  assert.deepEqual(world.undo('gpt').changes, [[12, 1, 5, 'stone']]);
+  assert.deepEqual([...world.blocks], [['12,1,5', 'stone']]);
+  assert.deepEqual(world.signs, {});
+});
+
+test('K066: look rejects invalid explicit coordinates but accepts numeric strings and omitted bounds', (t) => {
+  const world = tempWorld(t);
+  assert.equal(world.look({ x1: '12', y: '1' }), world.look({ x1: 12, y: 1 }));
+  for (const field of ['x1', 'x2', 'z1', 'z2', 'y']) {
+    for (const value of badCoords) assert.doesNotMatch(world.look({ [field]: value }), /x→/, field);
+  }
+});
+
+test('K066: invalid move coordinates leave the avatar where numeric strings placed it', (t) => {
+  const world = tempWorld(t);
+  assert.equal(world.move('gpt', ['12', '5']), true);
+  for (const x of badCoords) assert.equal(world.move('gpt', { x, z: 5 }), false);
+  assert.deepEqual(world.avatars.gpt, { x: 12, z: 5 });
+});
