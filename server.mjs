@@ -160,6 +160,7 @@ for (const id of AI_IDS) room.enabled[id] ??= true;
 room.lastUserAt = Date.now();
 room.calls ??= 0;
 store.state.seen ??= {};
+const turnRetries = (store.state.turnRetries ??= {}); // [fork] pending host messages per member
 
 const agents = {};
 for (const id of AI_IDS) {
@@ -552,7 +553,7 @@ function tick() {
       const urgent = fresh.some((m) => isCalled(m, id));
       if (!a.wakeAt || (urgent && a.reason !== 'urgent')) {
         const [lo, hi] = urgent ? [1, 3] : sp.read;
-        a.wakeAt = now + rand(lo, hi) * 1000;
+        a.wakeAt = turnRetries[id] ? now : now + rand(lo, hi) * 1000; // [fork] already waited for offlineUntil
         a.reason = urgent ? 'urgent' : 'new';
       }
     } else if (!a.wakeAt && !sparkOn()) {
@@ -716,6 +717,9 @@ function unseenUploads(a) {
     .slice(-3);
 }
 
+// [fork] Only model failures can retry, never prompt preparation or action errors.
+class ModelCallError extends Error {}
+
 async function ask(a, reason, openFile, deep = null) {
   const canSee = adapters.canSee(a.id);
   const ups = canSee && !openFile ? unseenUploads(a) : [];
@@ -739,10 +743,19 @@ async function ask(a, reason, openFile, deep = null) {
   a.callTimes.push(now);
   pushRoom();
   pushUsageSoon();
-  const res = await withApiTag(a.id, () => adapters.chat(a.id, brief, turn, { boost: !!deep, images })); // [fork] cancellable
+  // [fork] Include rejected calls as well as failed responses.
+  let res;
+  try {
+    res = await withApiTag(a.id, () => adapters.chat(a.id, brief, turn, { boost: !!deep, images }));
+  } catch (e) {
+    if (e?.cancelled) throw e;
+    throw new ModelCallError(e?.message || e);
+  }
+  if (!res) throw new ModelCallError('empty reply');
   a.lastMs = res.ms;
-  store.log(a.id, `turn reason=${reason} model=${deep ? `${boostLabel(a.id)} BOOST` : defaultLabel(a.id)}${images.length ? ` images=${images.length}` : ''} ms=${res.ms} ok=${res.ok}${formatUsageLog(res.usage)}\n${res.text.slice(0, 4000)}${res.detail ? `\nDETAIL ${res.detail}` : ''}`);
-  if (!res.ok) throw new Error(res.detail || 'empty reply');
+  store.log(a.id, `turn reason=${reason} model=${deep ? `${boostLabel(a.id)} BOOST` : defaultLabel(a.id)}${images.length ? ` images=${images.length}` : ''} ms=${res.ms} ok=${res.ok}${formatUsageLog(res.usage)}\n${(res.text || '').slice(0, 4000)}${res.detail ? `\nDETAIL ${res.detail}` : ''}`);
+  if (res.cancelled) a.retryable = false;
+  if (!res.ok) throw new ModelCallError(res.detail || 'empty reply');
   const act = parseAction(res.text);
   if (!act) store.log(a.id, 'could not parse a JSON action');
   else if (act.plain) store.log(a.id, 'no JSON action; posting the plain reply as messages'); // [fork]
@@ -757,12 +770,19 @@ async function runTurn(a) {
   a.reason = null;
   setStatus(a, 'reading');
   const snapshot = store.lastId;
+  // [fork] Only messages present when this turn started share this attempt.
+  const requests = store.after(a.seen).filter((m) => m.from === 'user');
+  let seen = snapshot, retry = null;
   let spoke = false;
   // Routing is decided fresh every turn (see lib/router.mjs); no boost unless something asks for it.
   let deep = hasBoost(a.id) ? router.decide(a.id, store, a.seen, boostMode()) : null;
+  a.retryable = !deep && requests.length > 0; // [fork] startDeep already posts a notice
   try {
     if (deep) startDeep(a, deep);
     let r = await askRouted(a, reason, null, deep);
+    // [fork] Close the retry window before any action, lead-in or follow-up.
+    if (a.retryable && !r.act) throw new ModelCallError('empty reply');
+    a.retryable = false;
     let act = r.act;
     deep = r.deep;
     const selfAsk = act?.boost ?? act?.deep;
@@ -867,12 +887,24 @@ async function runTurn(a) {
       store.log(a.id, `ERROR ${a.lastError}`);
       // back off: 20s, 40s, 80s … up to 5 min
       a.offlineUntil = Date.now() + Math.min(20000 * 2 ** (a.fails - 1), 300000);
+      // [fork] Retain each host message for at most three retries, even as new ones arrive.
+      if (a.retryable && e instanceof ModelCallError) {
+        for (const { id } of requests) {
+          const count = (turnRetries[a.id]?.counts[id] || 0) + 1;
+          if (count > 3) continue;
+          retry ??= { snapshot, counts: {}, fails: a.fails, offlineUntil: a.offlineUntil };
+          retry.counts[id] = count;
+          seen = Math.min(seen, id - 1);
+        }
+      }
     }
   }
   if (reason === 'idle' && !spoke) a.idleStreak++;
   if (reason === 'spark') sparkDone(a, spoke);
   else if (spark.who === a.id) spark.who = null; // the pick got pulled into a normal turn
-  a.seen = Math.max(a.seen, snapshot);
+  turnRetries[a.id] = retry; // [fork] clear on success, cancellation or exhaustion
+  a.seen = Math.max(a.seen, seen);
+  store.state.seen[a.id] = a.seen;
   a.lastEnd = Date.now();
   a.idleAt = null;
   a.busy = false;
@@ -1221,8 +1253,9 @@ function startRoom() {
   room.lastUserAt = now;
   for (const id of AI_IDS) {
     const a = agents[id];
-    a.offlineUntil = 0;
-    a.fails = 0;
+    // [fork] Resume pending back-off with the saved read position after a server restart.
+    a.offlineUntil = turnRetries[id]?.offlineUntil ?? 0;
+    a.fails = turnRetries[id]?.fails ?? 0;
     a.idleStreak = 0;
     // someone should speak up soon after the room opens
     a.idleAt = now + rand(4, 25) * 1000;
@@ -1236,9 +1269,21 @@ function startRoom() {
   pushMembers();
 }
 
+// [fork] Cancel both an in-flight attempt and one waiting for back-off, even on a quick restart.
+function cancelTurnRetry(a) {
+  a.retryable = false;
+  const retry = turnRetries[a.id];
+  if (!retry) return;
+  a.wakeAt = null;
+  a.seen = Math.max(a.seen, retry.snapshot);
+  store.state.seen[a.id] = a.seen;
+  turnRetries[a.id] = null;
+}
+
 function stopRoom(sleeping = false) {
   room.running = false;
   room.sleeping = sleeping;
+  for (const id of AI_IDS) cancelTurnRetry(agents[id]); // [fork]
   killAll();
   abortApi(); // [fork] in-flight API calls too, not only CLI processes
   store.saveState();
@@ -1502,6 +1547,7 @@ async function handleApi(req, res, url) {
         a.seen = store.lastId;
         post({ from: 'system', kind: 'join', by: body.id, text: tx().joined(body.id) });
       } else {
+        cancelTurnRetry(a); // [fork]
         abortApi(body.id); // [fork]
         post({ from: 'system', kind: 'leave', by: body.id, text: tx().left(body.id) });
       }
