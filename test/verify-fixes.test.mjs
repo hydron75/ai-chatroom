@@ -319,3 +319,42 @@ test('K005: disconnecting before the first byte destroys the file stream', () =>
     assert.equal(file.destroyed, true);
   `);
 });
+
+// [fork] K120: diagnostic failures must not interrupt turn recovery or mask storage errors.
+test('K120: log failures warn once without private details and allow turn retries', { timeout: 3000 }, async (t) => {
+  const { store, post, advance, a } = noticeRoom(t, true);
+  const other = new Store(store.root);
+  const warnings = [];
+  t.mock.method(console, 'warn', (...args) => {
+    warnings.push(args);
+    throw new Error('console unavailable');
+  });
+  fs.rmdirSync(store.logDir);
+  assert.doesNotThrow(() => other.log('private-member', 'private-diagnostic'));
+  post({ from: 'user', text: 'private-request' });
+  await advance(0);
+  await advance(3000);
+  assert.equal(a.busy, false);
+  assert.equal(a.lastError, '503');
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].length, 1);
+  assert.match(warnings[0][0], /\S/);
+  assert.doesNotMatch(warnings[0][0], /private-|verify-notice-|503/);
+
+  fs.mkdirSync(store.logDir);
+  await advance(20000);
+  assert.equal(store.lastMessage().text, 'answer');
+  assert.ok(fs.statSync(path.join(store.logDir, 'gemini.log')).size > 0);
+});
+
+test('K120: message, reaction, description and state write failures still throw', { timeout: 3000 }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-storage-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(dir);
+  const { id } = store.addMessage({ from: 'user', attach: { path: 'photo.png' } });
+  fs.renameSync(store.dataDir, path.join(dir, 'moved'));
+  assert.throws(() => store.addMessage({ from: 'user', text: 'message' }));
+  assert.throws(() => store.applyReaction(id, 'gpt', '👍'));
+  assert.throws(() => store.setAttachDesc(id, 'photo'));
+  assert.throws(() => store.saveState());
+});
