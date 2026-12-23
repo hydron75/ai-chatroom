@@ -119,6 +119,9 @@ for (const [text, expected] of [
   ['12-24~12-26?', null],
   ['12-24 - 12-26?', null],
   ['2026-12-24 - 2026-12-26?', null],
+  ['12/24-12/26 맞아?', null], // [fork] review follow-up
+  ['90.50 - 20.25 + 3?', 'context'],
+  ['80/40 - 20/10?', 'context'],
   ['1+2-3?', 'context'],
   ['12*3+4?', 'context'],
   ['100-20-5 계산해', 'context'],
@@ -560,6 +563,13 @@ test('K109: Word omits each nonzero srcRect only within its own picture fill', {
   assert.deepEqual(pics.list.map((p) => p.data.toString()), ['GIF89a-B']);
   assert.equal(pics.cropped, 4);
   assert.equal(pics.more, 0);
+});
+
+test('K109: a cropped shape or background a:blipFill is left out too', { timeout: 3000 }, () => {
+  const file = pictureDocx('<a:blipFill><a:blip r:embed="a"/><a:srcRect l="20000"/></a:blipFill><a:blipFill><a:blip r:embed="b"/></a:blipFill>');
+  const { pics } = officeText(file, { withPictures: true });
+  assert.deepEqual(pics.list.map((p) => p.data.toString()), ['GIF89a-B']);
+  assert.equal(pics.cropped, 1);
 });
 
 test('K109: VML crop fractions and fixed-point values exclude originals except all-zero crops', { timeout: 3000 }, () => {
