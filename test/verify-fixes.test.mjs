@@ -214,3 +214,53 @@ test('K018: both sides accept exactly 4000 UTF-16 units after trimming', { timeo
   assert.equal(result.writes.length, 1);
   assert.equal(result.writes[0].text, fullMessage);
 });
+
+// [fork] K010: exercise the member toggle and silence breaker together.
+function memberRoom(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-member-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const start = server.indexOf("if (p === '/api/member')");
+  const route = server.slice(start, server.indexOf('return sendJson(res, 404', start));
+  const cancelled = [];
+  const noop = () => {};
+  return runInNewContext(turnCode + `
+    function member(body) { const p = '/api/member', res = {}; ${route} }
+    ({ member, agents, room, spark, maybeSpark, store, cancelled })`, {
+    cfg: {
+      agents: { gemini: { model: 'test' }, gpt: { model: 'test' } }, boost: { mode: 'off' },
+      spark: { afterSec: [1, 1], backoff: 1, maxWaitSec: 1 },
+    },
+    store: new Store(dir), AI_IDS: ['gemini', 'gpt'], avail: { gemini: true, gpt: true },
+    Router, MEMBERS, displayName, canGenerateImage, pick, devBridge: { notify: noop },
+    setInterval: noop, sendJson: noop, cancelled,
+    killAll: (id) => cancelled.push(['kill', id]), abortApi: (id) => cancelled.push(['abort', id]),
+  }, { timeout: 1000 });
+}
+
+test('K010: a departing spark pick releases the next turn to the remaining member', { timeout: 3000 }, (t) => {
+  const { member, agents, spark, maybeSpark } = memberRoom(t);
+  spark.who = 'gemini';
+  Object.assign(agents.gemini, { wakeAt: 1000, reason: 'spark', idleAt: 2000 });
+  member({ id: 'gemini', enabled: false });
+  assert.equal(spark.who, null);
+  maybeSpark(3000);
+  assert.equal(spark.who, 'gpt');
+  assert.equal(agents.gpt.reason, 'spark');
+});
+
+test('K010: leaving clears only that member’s schedule and rejoining starts fresh', { timeout: 3000 }, (t) => {
+  const { member, agents, room, spark, store, cancelled } = memberRoom(t);
+  const a = agents.gpt;
+  Object.assign(a, { wakeAt: 5000, reason: 'urgent', idleAt: 6000, fails: 1, offlineUntil: 4000 });
+  spark.who = 'gemini';
+  agents.gemini.wakeAt = 1000;
+  member({ id: 'gpt', enabled: false });
+  assert.deepEqual([a.wakeAt, a.reason, a.idleAt], [null, null, null]);
+  assert.equal(spark.who, 'gemini');
+  assert.equal(agents.gemini.wakeAt, 1000);
+  assert.deepEqual(cancelled, [['kill', 'gpt'], ['abort', 'gpt']]);
+  const lastId = store.lastId;
+  member({ id: 'gpt', enabled: true });
+  assert.equal(room.enabled.gpt, true);
+  assert.deepEqual([a.seen, a.fails, a.offlineUntil], [lastId, 0, 0]);
+});

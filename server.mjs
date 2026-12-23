@@ -1608,6 +1608,11 @@ async function handleApi(req, res, url) {
         post({ from: 'system', kind: 'join', by: body.id, text: tx().joined(body.id) });
       } else {
         cancelTurnRetry(a); // [fork]
+        // [fork] K010: a departed member's pending turn must not block maybeSpark.
+        a.wakeAt = null;
+        a.reason = null;
+        a.idleAt = null;
+        if (spark.who === a.id) spark.who = null;
         killAll(body.id); // [fork] only this member's chat and image CLIs
         abortApi(body.id); // [fork]
         post({ from: 'system', kind: 'leave', by: body.id, text: tx().left(body.id) });
