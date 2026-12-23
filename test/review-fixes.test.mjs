@@ -800,3 +800,98 @@ for (const event of ['exit', 'close', 'error', 'timeout']) {
     assert.deepEqual(await next, Buffer.from('png'));
   });
 }
+
+// [fork] K043/K071: reload real writer output alongside damaged records.
+function storageHome(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-storage-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'data'));
+  return dir;
+}
+
+test('K043: damaged lines leave messages, reactions, descriptions and the next ID intact', (t) => {
+  const dir = storageHome(t);
+  const store = new Store(dir);
+  const photo = store.addMessage({ from: 'user', attach: { path: 'p.png', upload: true } });
+  store.applyReaction(photo.id, 'gpt', '👍');
+  store.setAttachDesc(photo.id, 'photo');
+  store.addMessage({ from: 'gpt', text: '', attach: { path: 'shot.png', shot: true } });
+  const warnings = [];
+  t.mock.method(console, 'warn', (s) => warnings.push(s));
+  assert.deepEqual(new Store(dir).messages, store.messages);
+  assert.deepEqual(warnings, []);
+
+  fs.appendFileSync(store.msgFile, 'null\n[]\n42\n{}\n{"cut off"\n\n');
+  fs.appendFileSync(store.msgFile, '{"kind":"react","target":1,"by":"gpt","emoji":"toString"}\n');
+  store.addMessage({ from: 'system', kind: 'join', text: 'joined' });
+  const raw = fs.readFileSync(store.msgFile, 'utf8');
+  const loaded = new Store(dir);
+  assert.equal(fs.readFileSync(store.msgFile, 'utf8'), raw);
+  assert.deepEqual(loaded.messages, store.messages);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /\b6\b/);
+  assert.doesNotMatch(warnings[0], /cut off/);
+  assert.equal(loaded.addMessage({ from: 'user', text: 'next' }).id, 4);
+  assert.deepEqual(loaded.after(2).map((m) => m.id), [3, 4]);
+});
+
+test('K043: invalid IDs, missing message fields and malformed updates are skipped', (t) => {
+  const dir = storageHome(t);
+  const store = new Store(dir);
+  const msg = store.addMessage({ from: 'user', text: 'hello' });
+  const bad = [
+    ...[undefined, null, '2', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1].map((id) => ({ ...msg, id })),
+    ...[{ from: undefined }, { from: 1 }, { ts: undefined }, { ts: 'now' }, { text: undefined },
+      { text: {} }, { attach: { upload: true } }, { reactions: { x: {} } }].map((fields) => ({ ...msg, id: 90, ...fields })),
+    { kind: 'react', target: 1, emoji: 'x' },
+    { kind: 'desc', target: 1, text: [] },
+  ];
+  fs.appendFileSync(store.msgFile, bad.map((r) => JSON.stringify(r) + '\n').join(''));
+  const warnings = [];
+  t.mock.method(console, 'warn', (s) => warnings.push(s));
+  const loaded = new Store(dir);
+  assert.equal(loaded.lastId, 1);
+  assert.deepEqual(loaded.after(0), [msg]);
+  assert.equal(loaded.byId.size, 1);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], new RegExp(`\\b${bad.length}\\b`));
+});
+
+test('K071: reload current and older worlds but preserve a malformed world as broken', (t) => {
+  const dir = storageHome(t);
+  const world = new World(dir, ['gpt']);
+  world.define({ name: 'moss', pixels: Array(8).fill('aaaaaaaa'), colors: { a: '#112233' } }, 'gpt');
+  world.move('gpt', [2, 3]);
+  world.apply([{ at: [2, 1, 3], block: 'moss', shape: 'slab' }, { op: 'sign', at: [2, 2, 3], text: 'hi' }], 'gpt');
+  world.flush();
+  const loaded = new World(dir, ['gpt']);
+  assert.deepEqual(loaded.view(), world.view());
+  assert.deepEqual(loaded.log, world.log);
+  const saved = JSON.parse(fs.readFileSync(world.file, 'utf8'));
+  fs.writeFileSync(world.file, JSON.stringify({ blocks: saved.blocks }));
+  const older = new World(dir, ['gpt']);
+  assert.equal(older.blocks.get('2,1,3'), 'moss/slab');
+  assert.deepEqual([older.log, older.custom, older.signs, older.avatars.gpt], [[], {}, {}, { x: 6, z: 6 }]);
+
+  t.mock.method(console, 'error', () => {});
+  for (const [field, value] of [
+    ['log', {}], ['log', [null]], ['log', [{ text: [] }]],
+    ['blocks', []], ['blocks', { '1,1,1': {} }], ['blocks', { bad: 'stone' }],
+    ['avatars', 'bad'], ['avatars', { gpt: { x: 0 } }],
+    ['custom', null], ['custom', { moss: { pixels: {}, colors: {} } }], ['custom', { moss: { pixels: [], colors: [] } }],
+    ['signs', false], ['signs', { '2,2,3': null }], ['signs', { '2,2,3': { text: 5 } }],
+  ]) {
+    const home = storageHome(t);
+    const data = path.join(home, 'data');
+    const raw = JSON.stringify({ ...saved, [field]: value });
+    fs.writeFileSync(path.join(data, 'world.json'), raw);
+    const fresh = new World(home, ['gpt']);
+    const kept = fs.readdirSync(data).filter((f) => f.startsWith('world.broken-'));
+    assert.equal(kept.length, 1, field);
+    assert.equal(fs.readFileSync(path.join(data, kept[0]), 'utf8'), raw);
+    assert.equal(fs.existsSync(fresh.file), false);
+    assert.equal(fresh.blocks.size, 0);
+    assert.doesNotThrow(() => fresh.summary('gpt', (id) => id));
+    fresh.write();
+  }
+});
