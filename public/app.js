@@ -242,7 +242,7 @@ function buildQuote(id) {
 // page; without it the Claude desktop browser pane refuses to load the frame at all.
 const WS_FRAME_SANDBOX = 'allow-scripts allow-same-origin';
 
-// What Grok and Gemini get instead of the photo (their CLIs take no images).
+// [fork] Members who cannot view the photo directly get this description instead.
 function descCap(desc) {
   const cap = el('div', 'att-cap att-desc');
   cap.textContent = t('desc.cap', { desc: desc.length > 140 ? desc.slice(0, 140) + '…' : desc });
@@ -1238,7 +1238,8 @@ function windowBlock(w) {
   b.append(top, meter);
 
   const info = el('div', 'u-stats');
-  if (!w.minor) {
+  // [fork] An absent delta means only total usage is available. Null means pending.
+  if (!w.minor && Object.hasOwn(w, 'delta30')) {
     const d = w.delta30;
     const used = el('span', 'u-delta');
     if (!d) used.textContent = t('usage.recentPending');
