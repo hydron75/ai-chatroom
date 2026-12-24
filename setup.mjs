@@ -121,6 +121,7 @@ const T = {
     serverWindow: '(이 창이 서버야. 닫으면 방이 꺼져.)',
     error: '설치 도우미 오류',
     badJson: (m) => `config.json을 읽을 수 없어 (JSON 오류: ${m}). 고치거나 지운 뒤 다시 실행해 줘.`,
+    configObject: '최상위 값은 객체여야 해', // [fork] K095
     cfgExists: (rel, name, port) => `${rel} 있음: 이름 ${name}, 포트 ${port}`,
     portBusy: (p) => `포트 ${p}은(는) 지금 다른 프로그램이 쓰고 있어. 바꾸는 걸 추천해.`,
     editQ: '이름이나 포트를 바꿀까?',
@@ -194,6 +195,7 @@ const T = {
     serverWindow: '(This window is the server. Closing it stops the room.)',
     error: 'Setup helper error',
     badJson: (m) => `Can't read config.json (JSON error: ${m}). Fix or delete it, then run this again.`,
+    configObject: 'the top-level value must be an object', // [fork] K095
     cfgExists: (rel, name, port) => `${rel} found: name ${name}, port ${port}`,
     portBusy: (p) => `Port ${p} is in use by another program right now. Better change it.`,
     editQ: 'Change the name or port?',
@@ -267,6 +269,7 @@ const T = {
     serverWindow: '（このウィンドウがサーバーだよ。閉じるとルームが止まる。）',
     error: 'セットアップのエラー',
     badJson: (m) => `config.jsonが読めない（JSONエラー: ${m}）。直すか削除してから、もう一度実行してね。`,
+    configObject: '最上位の値はオブジェクトにしてね', // [fork] K095
     cfgExists: (rel, name, port) => `${rel}あり: 名前 ${name}、ポート ${port}`,
     portBusy: (p) => `ポート${p}は今ほかのプログラムが使っているよ。変えるのがおすすめ。`,
     editQ: '名前かポートを変える？',
@@ -412,7 +415,14 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-chatroom-setup-'));
 process.on('exit', () => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* in use */ } });
 
 function readConfig() {
-  try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { return {}; }
+  try { return parseConfig(fs.readFileSync(CONFIG, 'utf8')); } catch { return {}; }
+}
+
+// [fork] K095: require an object for both detection and editing.
+function parseConfig(text) {
+  const cfg = JSON.parse(text);
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error(tr().configObject);
+  return cfg;
 }
 
 function resolveWithPath(p) {
@@ -564,7 +574,7 @@ async function configure(pins, lang, prevLang) {
   const exists = fs.existsSync(CONFIG);
   const text = fs.readFileSync(exists ? CONFIG : EXAMPLE, 'utf8');
   let cfg;
-  try { cfg = JSON.parse(text); } catch (e) {
+  try { cfg = parseConfig(text); } catch (e) {
     say(red(`  ${t.badJson(e.message)}`));
     return null;
   }

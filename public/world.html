@@ -769,11 +769,13 @@ function renderWho() {
 function renderWhoState() { for (const b of $('#who').children) b.classList.toggle('on', b.dataset.id === follow); }
 
 const chatLines = [];
+let lastChatId = 0; // [fork] K017: message IDs increase even as old HUD lines roll off.
 function addChat(m) {
-  if (!m || m.kind === 'react') return;
+  if (!m || m.kind === 'react' || m.id <= lastChatId) return;
   let text = m.text || '';
   if (!text && m.attach) text = t(m.attach.sticker ? 'world.sticker' : 'world.picture');
   if (!text) return;
+  lastChatId = m.id;
   chatLines.push({ from: m.from, text, sys: m.from === 'system' });
   while (chatLines.length > 7) chatLines.shift();
   const box = $('#chat');
@@ -792,6 +794,7 @@ function addChat(m) {
     d.append(document.createTextNode(l.text.length > 160 ? l.text.slice(0, 160) + '…' : l.text));
     box.append(d);
   }
+  return true;
 }
 
 $('#rotate').onclick = (e) => { controls.autoRotate = !controls.autoRotate; e.currentTarget.classList.toggle('on', controls.autoRotate); };
@@ -876,26 +879,48 @@ async function markShotReady() {
 $('#home').onclick = () => { homeView(); renderWhoState(); };
 
 // ---------- data ----------
+// [fork] K017: keep SSE events across both requests and let only the latest load replay them.
+let loading = null;
 async function load() {
-  const w = await fetch('/api/world').then((r) => r.json());
-  SIZE = w.size; PALETTE = w.palette; CUSTOM = w.custom || {};
-  texCache.clear();
-  blocks.clear();
-  for (const [x, y, z, type] of w.blocks) blocks.set(`${x},${y},${z}`, type);
-  buildGround();
-  rebuild(new Set([...blocks.values(), ...meshes.keys(), 'lamp']));
-  SIGNS = w.signs || {};
-  renderSigns();
-  setAvatars(w.avatars);
-  const st = await fetch('/api/state').then((r) => r.json()).catch(() => null);
-  USER_NAME = st?.room?.userName || USER_NAME;
-  for (const m of (st?.messages || []).slice(-6)) addChat(m);
+  // Events before this request are already in its response; they only matter if it fails.
+  const current = { before: loading ? [...loading.before, ...loading.events] : [], events: [] };
+  let ok = false;
+  loading = current;
+  try {
+    const w = await fetch('/api/world').then((r) => r.json());
+    if (loading !== current) return;
+    SIZE = w.size; PALETTE = w.palette; CUSTOM = w.custom || {};
+    texCache.clear();
+    blocks.clear();
+    for (const [x, y, z, type] of w.blocks) blocks.set(`${x},${y},${z}`, type);
+    buildGround();
+    rebuild(new Set([...blocks.values(), ...meshes.keys(), 'lamp']));
+    SIGNS = w.signs || {};
+    renderSigns();
+    setAvatars(w.avatars);
+    const st = await fetch('/api/state').then((r) => r.json()).catch(() => null);
+    if (loading !== current) return;
+    USER_NAME = st?.room?.userName || USER_NAME;
+    for (const m of (st?.messages || []).slice(-6)) addChat(m);
+    ok = true;
+  } catch (e) {
+    if (loading === current) throw e;
+  } finally {
+    if (loading === current) {
+      loading = null;
+      for (const apply of ok ? current.events : [...current.before, ...current.events]) apply();
+    }
+  }
 }
 
 function connect() {
   const es = new EventSource('/events');
-  es.addEventListener('world', (e) => {
-    const { by, changes } = JSON.parse(e.data);
+  const on = (type, apply) => es.addEventListener(type, (e) => {
+    const data = JSON.parse(e.data);
+    if (loading) loading.events.push(() => apply(data));
+    else apply(data);
+  });
+  on('world', ({ by, changes }) => {
     const types = new Set();
     for (const [x, y, z, type] of changes) {
       const k = `${x},${y},${z}`;
@@ -907,17 +932,15 @@ function connect() {
     flash(by, changes); // [fork]
     if (!$('#builds').hidden) showBuilds();
   });
-  es.addEventListener('avatars', (e) => setAvatars(JSON.parse(e.data)));
-  es.addEventListener('signs', (e) => { SIGNS = JSON.parse(e.data) || {}; renderSigns(); });
-  es.addEventListener('worldblocks', (e) => {
-    CUSTOM = JSON.parse(e.data) || {};
+  on('avatars', setAvatars);
+  on('signs', (signs) => { SIGNS = signs || {}; renderSigns(); });
+  on('worldblocks', (custom) => {
+    CUSTOM = custom || {};
     for (const n of Object.keys(CUSTOM)) texCache.delete(n); // a redefined block gets its new picture
     rebuild(new Set([...blocks.values()].filter((v) => CUSTOM[parseBlock(v).type])));
   });
-  es.addEventListener('msg', (e) => {
-    const m = JSON.parse(e.data);
-    addChat(m);
-    if (MEMBERS[m.from] && m.text) say(m.from, m.text);
+  on('msg', (m) => {
+    if (addChat(m) && MEMBERS[m.from] && m.text) say(m.from, m.text);
   });
   let hadError = false;
   es.onerror = () => { hadError = true; };
