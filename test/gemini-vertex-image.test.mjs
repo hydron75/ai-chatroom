@@ -7,13 +7,13 @@ import path from 'node:path';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { json, assertNoBlockedCalls } from '../test-support/gemini-offline-guard.mjs';
+import { PNG } from '../test-support/gemini-fixtures.mjs'; // [fork] K108: real 2x2 PNG
 const { geminiImage, vertexToken } = await import('../lib/gemini-api.mjs');
 afterEach(assertNoBlockedCalls);
 
 const TOKEN = 'FAKE_VERTEX_TOKEN_FOR_REGRESSION_ONLY';
 const vertex = { project: 'proj-1', location: 'global', getToken: async () => TOKEN };
 const URL = 'https://aiplatform.googleapis.com/v1/projects/proj-1/locations/global/publishers/google/models/gemini-nano-banana-3:generateContent';
-const PNG = Buffer.concat([Buffer.from([0x89]), Buffer.from('PNG\r\n\x1a\n'), Buffer.alloc(16)]);
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'vimg-'));
 
 function mockFetch(t, response) {
