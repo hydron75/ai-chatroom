@@ -19,7 +19,8 @@ test('K027: prose around an action leaves file content and edits intact', { time
 test('K027: fenced prose keeps the existing pass and length checks', { timeout: 1000 }, () => {
   const limit = 'a'.repeat(4000);
   assert.equal(parseAction('```\npass\n```'), null);
-  assert.deepEqual(parseAction('```\n' + limit + '\n```'), { action: 'say', messages: [limit], plain: true });
+  // [fork] split into bubbles of 2000, the most perform() posts in one
+  assert.deepEqual(parseAction('```\n' + limit + '\n```'), { action: 'say', messages: [limit.slice(0, 2000), limit.slice(2000)], plain: true });
   assert.equal(parseAction('```\n' + limit + 'a\n```'), null);
 });
 
