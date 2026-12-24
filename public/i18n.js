@@ -42,7 +42,7 @@ const ko = {
   'power.on': '방 켜기',
   'power.stop': '켜져 있음 · 끄기',
   'power.wake': '깨우기',
-  'offbar.off': '방이 꺼져 있어. 지금은 아무도 안 봐.',
+  'offbar.off': '방이 꺼져 있어. 켜면 멤버들이 읽어.', // [fork] Photos may still get a description.
   'offbar.sleeping': '다들 자는 중이야. 말 걸면 깨어나.',
   'stat.calls': '지금까지 AI 호출 {n}회',
 
@@ -130,7 +130,7 @@ const ko = {
   'snippet.attach': '[첨부] {path}',
   'quote.missing': '#{id} 메시지',
   'desc.cap': '👁 AI용 설명: {desc}',
-  'desc.title': 'Grok·Gemini는 사진 대신 이 설명을 받아',
+  'desc.title': '사진을 직접 못 보는 멤버는 이 설명을 대신 받아', // [fork] Photo access depends on settings.
   'attach.expand': '크게 보기',
   'tools.reply': '답장',
   'tools.react': '반응',
@@ -164,7 +164,7 @@ const ko = {
   'toast.oldMessage': '예전 메시지라 여기엔 없어',
   'toast.changeFailed': '바꾸지 못했어',
   'toast.reactFailed': '반응을 못 보냈어',
-  'toast.roomOff': '방이 꺼져 있어서 아무도 못 봐. 켜면 읽을 거야.',
+  'toast.roomOff': '방을 켜면 멤버들이 읽어. 꺼져 있어도 설명을 만들기 위해 사진이 API로 전송될 수 있어.', // [fork] Descriptions can run while off.
   'toast.sendFailed': '못 보냈어. 서버 확인해줘.',
   'toast.messageTooLong': '메시지가 {length}자야. {limit}자 이내로 줄여줘.', // [fork]
   'toast.refreshFailed': '새로고침 실패',
@@ -265,7 +265,7 @@ const en = {
   'power.on': 'Start room',
   'power.stop': 'Stop room',
   'power.wake': 'Wake up',
-  'offbar.off': 'The room is off. Nobody’s reading right now.',
+  'offbar.off': 'The room is off. Members will read once it’s back on.', // [fork] Photos may still get a description.
   'offbar.sleeping': 'Everyone’s asleep. Say something to wake them up.',
   'stat.calls': 'AI calls so far: {n}',
 
@@ -348,7 +348,7 @@ const en = {
   'snippet.attach': '[Attachment] {path}',
   'quote.missing': 'Message #{id}',
   'desc.cap': '👁 Description for the AIs: {desc}',
-  'desc.title': 'Grok and Gemini get this description instead of the photo',
+  'desc.title': 'Members who can’t see the photo directly get this description instead', // [fork] Photo access depends on settings.
   'attach.expand': 'Expand',
   'tools.reply': 'Reply',
   'tools.react': 'React',
@@ -380,7 +380,7 @@ const en = {
   'toast.oldMessage': 'That message is too old to show here',
   'toast.changeFailed': 'Couldn’t change that',
   'toast.reactFailed': 'Couldn’t send the reaction',
-  'toast.roomOff': 'The room is off, so nobody will see this. They’ll read it once it’s on.',
+  'toast.roomOff': 'Members will read this when the room is back on. While it’s off, photos may be sent to an API for a description.', // [fork] Descriptions can run while off.
   'toast.sendFailed': 'Couldn’t send. Check the server.',
   'toast.messageTooLong': 'Your message has {length} characters. The limit is {limit}.', // [fork]
   'toast.refreshFailed': 'Refresh failed',
@@ -478,7 +478,7 @@ const ja = {
   'power.on': 'ルームを開始',
   'power.stop': 'ルームを停止',
   'power.wake': '起こす',
-  'offbar.off': 'ルームはオフです。いまは誰も見ていません。',
+  'offbar.off': 'ルームはオフです。オンにするとメンバーが読みます。', // [fork] Photos may still get a description.
   'offbar.sleeping': 'みんなおやすみ中です。話しかけると起きます。',
   'stat.calls': 'これまでのAI呼び出し: {n}回',
 
@@ -561,7 +561,7 @@ const ja = {
   'snippet.attach': '[添付] {path}',
   'quote.missing': 'メッセージ #{id}',
   'desc.cap': '👁 AI向けの説明: {desc}',
-  'desc.title': 'GrokとGeminiには写真の代わりにこの説明が届きます',
+  'desc.title': '写真を直接見られないメンバーには、代わりにこの説明が届きます', // [fork] Photo access depends on settings.
   'attach.expand': '大きく表示',
   'tools.reply': '返信',
   'tools.react': 'リアクション',
@@ -593,7 +593,7 @@ const ja = {
   'toast.oldMessage': '古いメッセージなので、ここには表示できません',
   'toast.changeFailed': '変更できませんでした',
   'toast.reactFailed': 'リアクションを送れませんでした',
-  'toast.roomOff': 'ルームがオフなので誰も見ていません。オンにすると読まれます。',
+  'toast.roomOff': 'ルームをオンにするとメンバーが読みます。オフの間も、説明を作るために写真がAPIに送信されることがあります。', // [fork] Descriptions can run while off.
   'toast.sendFailed': '送信できませんでした。サーバーを確認してください。',
   'toast.messageTooLong': 'メッセージは現在{length}文字です。{limit}文字以内にしてください。', // [fork]
   'toast.refreshFailed': '更新に失敗しました',

@@ -222,6 +222,7 @@ const T = {
     devPause: (why) => `⏸ ${why} 쌓여서 ${withJosa(cfg.userName, cfg.userName, '이/가')} 말할 때까지 다들 잠깐 쉬어`,
     boostOn: (id, model, why) => `🔥 ${name(id)} 진심모드 — ${model} · ${why}`,
     boostFail: (id, timeout) => `${name(id)} 진심모드가 ${timeout ? '너무 오래 걸려서' : '실패해서'} 기본 모델로 답할게`,
+    boostOnly: '기본 모델이 답 없이 진심모드만 또 요청했어', // [fork] Explain the empty fallback.
     selfBoost: (why) => `스스로 판단: ${why}`,
     shotBlind: '(월드 스크린샷을 찍었는데 너한텐 사진이 안 보여)',
     worldMap: '건축 월드 지도',
@@ -311,6 +312,7 @@ const T = {
     devPause: (why) => `⏸ ${why}, so everyone's taking a break until ${cfg.userName} says something`,
     boostOn: (id, model, why) => `🔥 ${name(id)} Boost mode — ${model} · ${why}`,
     boostFail: (id, timeout) => `${name(id)}'s Boost mode ${timeout ? 'took too long' : 'failed'}, so it's answering with the default model`,
+    boostOnly: 'The default model requested Boost mode again without a reply or action.', // [fork] Explain the empty fallback.
     selfBoost: (why) => `self-requested: ${why}`,
     shotBlind: "(You took a world screenshot, but you can't see pictures.)",
     worldMap: 'Build World map',
@@ -400,6 +402,7 @@ const T = {
     devPause: (why) => `⏸ ${why}から、${cfg.userName}が話すまでみんなちょっと休憩ね`,
     boostOn: (id, model, why) => `🔥 ${name(id)} 本気モード — ${model} · ${why}`,
     boostFail: (id, timeout) => `${name(id)}の本気モードが${timeout ? '時間かかりすぎた' : '失敗した'}から、いつものモデルで答えるね`,
+    boostOnly: 'いつものモデルが返事なしで本気モードだけまた頼んできた', // [fork] Explain the empty fallback.
     selfBoost: (why) => `自分で判断: ${why}`,
     shotBlind: '(ワールドのスクショを撮ったけど、自分には画像が見えない)',
     worldMap: '建築ワールドの地図',
@@ -705,6 +708,7 @@ function selfBoostWait(a) {
   return Math.max(0, cfg.boost.selfCooldownSec * 1000 - (Date.now() - a.lastSelfBoostAt));
 }
 function startDeep(a, deep) {
+  a.turn.boostStarted = true; // [fork] A fallback must not re-arm boost during this turn.
   a.deepNow = true;
   if (deep.by === 'self') a.lastSelfBoostAt = Date.now();
   post({ from: 'system', kind: 'deep', by: a.id, text: tx().boostOn(a.id, boostLabel(a.id), deep.reason) });
@@ -756,9 +760,12 @@ async function ask(a, reason, openFile, deep = null) {
   const ups = canSee && !openFile ? unseenUploads(unseen) : [];
   const images = openFile?.images ? openFile.images : openFile?.image || openFile?.pdf ? [openFile.image || openFile.pdf] : ups.map((m) => store.abs(m.attach.path));
   const attached = new Set(ups.map((m) => m.id));
-  const brief = buildBrief(a.id, cfg, { deep, mode: boostMode(), devOnline: devBridge.online, canSee, canReadPdf: adapters.canReadPdf(a.id) });
+  // [fork] Hide boost on every default call after it was used, including text-only retries.
+  const afterBoost = !deep && token.boostStarted;
+  const mode = afterBoost ? 'off' : boostMode();
+  const brief = buildBrief(a.id, cfg, { deep, mode, devOnline: devBridge.online, canSee, canReadPdf: adapters.canReadPdf(a.id) });
   const max = adapters.maxPromptChars(a.id) - brief.length - 200;
-  const deepWait = !deep && hasBoost(a.id) && boostMode() === 'auto' ? selfBoostWait(a) : 0;
+  const deepWait = !deep && hasBoost(a.id) && mode === 'auto' ? selfBoostWait(a) : 0;
   let hist = cfg.historyForPrompt;
   let turn;
   for (;;) {
@@ -790,15 +797,43 @@ async function ask(a, reason, openFile, deep = null) {
   if (res.cancelled) a.retryable = false;
   if (!res.ok) throw new ModelCallError(res.detail || 'empty reply');
   const act = parseAction(res.text);
+  // [fork] Fail before runTurn closes the retry window for the first reply.
+  if (afterBoost && boostOnly(act)) throw new ModelCallError(tx().boostOnly);
   if (!act) store.log(a.id, 'could not parse a JSON action');
   else if (act.plain) store.log(a.id, 'no JSON action; posting the plain reply as messages'); // [fork]
   return act;
 }
 
-// [fork] Failed lookups keep only the chat perform() would post, never the attachment or other actions.
-function lookupChat({ action, messages, reply_to, show }) {
-  if (!messages || (action === 'pass' && !show)) return null;
-  return { action: 'say', messages, reply_to };
+// [fork] Only bubbles perform() can post count as surviving chat.
+function chatMessages({ action, messages, show }) {
+  if (action === 'pass' && !show) return [];
+  const list = Array.isArray(messages) ? messages : (typeof messages === 'string' ? [messages] : []);
+  return list.map((s) => String(s ?? '').trim()).filter(Boolean);
+}
+
+// [fork] Failed lookups keep only chat, never the attachment or other actions.
+function lookupChat(act) {
+  const messages = chatMessages(act);
+  return messages.length ? { action: 'say', messages, reply_to: act.reply_to } : null;
+}
+
+// [fork] A pending lookup asks for more information before taking action.
+function needsLookup(act) {
+  return act.open || act.history_search || act.fetch || act.world_look || act.world_shot;
+}
+
+// [fork] Ignore metadata and empty fields when checking for a usable fallback.
+function boostOnly(act) {
+  if (!(act?.boost || act?.deep) || needsLookup(act) || chatMessages(act).length) return false;
+  if (act.react?.emoji && Number(act.react.id)) return false;
+  if (Array.isArray(act.files) && act.files.some((op) => op && typeof op === 'object')) return false;
+  if (act.image && imageRequest(act.image)) return false;
+  return ![act.note_add, act.note_replace, act.show, act.build_undo, act.block_define,
+    act.build, act.move, act.schedule_cancel, act.schedule, act.sticker_save, act.sticker].some((v) => {
+    if (typeof v === 'string') return v.trim();
+    if (v && typeof v === 'object') return Object.keys(v).length;
+    return v;
+  });
 }
 
 async function runTurn(a) {
@@ -816,7 +851,6 @@ async function runTurn(a) {
   let spoke = false;
   // Routing is decided fresh every turn (see lib/router.mjs); no boost unless something asks for it.
   let deep = hasBoost(a.id) ? router.decide(a.id, store, a.seen, boostMode()) : null;
-  let boostStarted = !!deep; // [fork] A fallback to default must not re-arm boost.
   let opened; // [fork] Keep temporary pictures through any self-boost.
   a.retryable = requests.length > 0; // [fork] boosted turns too; only their notice repeats
   try {
@@ -829,7 +863,7 @@ async function runTurn(a) {
     // [fork] K028: share the self-boost flow between the first and final lookup replies.
     async function maybeSelfBoost(askReason) {
       const selfAsk = act?.boost ?? act?.deep;
-      if (boostStarted || !selfAsk || !hasBoost(a.id) || boostMode() !== 'auto' || !room.running) return;
+      if (token.boostStarted || !selfAsk || !hasBoost(a.id) || boostMode() !== 'auto' || !room.running) return; // [fork] Share the turn guard with ask().
       if (selfBoostWait(a) > 0) {
         store.log(a.id, 'boost requested while cooling down; answering as usual');
       } else {
@@ -838,14 +872,13 @@ async function runTurn(a) {
         const lead = Array.isArray(act.messages) ? act.messages.filter(Boolean).slice(0, 1) : [];
         if (lead.length) spoke = await perform(a, { action: 'say', messages: lead, reply_to: act.reply_to }, snapshot, 'urgent', turnMeta(a, null));
         token.check(); // [fork] before announcing or requesting a self-boost
-        boostStarted = true; // [fork]
         startDeep(a, deep);
         const before = act; // [fork] K028
         // [fork] K028: after a lookup, a failed or unreadable boosted reply keeps the earlier chat,
         // minus the lead-in, shown as the default model's.
         const keepChat = () => {
-          const rest = lookupChat({ ...before, messages: Array.isArray(before.messages) ? before.messages.filter(Boolean).slice(lead.length) : before.messages });
-          act = rest && (!Array.isArray(rest.messages) || rest.messages.length) ? rest : null;
+          // [fork] The lead-in was already posted and cannot cover a failed re-ask.
+          act = lookupChat({ ...before, messages: Array.isArray(before.messages) ? before.messages.filter(Boolean).slice(lead.length) : before.messages });
           deep = null;
           a.deepNow = false;
           pushMembers();
@@ -856,6 +889,7 @@ async function runTurn(a) {
           if (askReason !== 'open' || token.cancelled) throw e;
           store.log(a.id, `boosted follow-up failed: ${String(e.message || e).slice(0, 200)}`);
           keepChat();
+          if (!act && e instanceof ModelCallError) throw e; // [fork] Surface failures with no remaining chat.
           return;
         }
         token.check(); // [fork]
@@ -876,7 +910,6 @@ async function runTurn(a) {
         act = r.act ?? lookupChat(act); // [fork]
         deep = r.deep;
       } else act = lookupChat(act); // [fork] no shot to ask about
-      if (act) delete act.world_shot;
     }
     // world_look: hand over a text map of the building world and ask again (like "open").
     if (act?.world_look && room.running) {
@@ -884,7 +917,6 @@ async function runTurn(a) {
       token.check(); // [fork]
       act = r.act ?? lookupChat(act); // [fork]
       deep = r.deep;
-      if (act) delete act.world_look;
     }
     // [fork] history_search: attach old messages that match and ask again (like "open").
     if (act?.history_search && room.running) {
@@ -895,7 +927,6 @@ async function runTurn(a) {
       token.check(); // [fork]
       act = r.act ?? lookupChat(act); // [fork]
       deep = r.deep;
-      if (act) delete act.history_search;
     }
     // [fork] fetch: the text of a page the owner linked to (lib/link-reader.mjs), same way.
     if (act?.fetch && !cfg.webSearch) act = lookupChat(act); // [fork] no lookup possible, so no actions
@@ -908,7 +939,6 @@ async function runTurn(a) {
       token.check(); // [fork]
       act = r.act ?? lookupChat(act); // [fork]
       deep = r.deep;
-      if (act) delete act.fetch;
     }
     if (act?.open && room.running) {
       let shorten; // [fork] also used by the text-only retry
@@ -946,12 +976,18 @@ async function runTurn(a) {
         if (token.cancelled) throw e; // [fork] propagate through the temporary-file cleanup
         act = lookupChat(act); // [fork] file access or re-ask failed
         store.log(a.id, `open failed: ${e.message}`);
+        if (!act && e instanceof ModelCallError) throw e; // [fork] File errors stay local, empty model failures do not.
       }
     }
     if (r.openFile) { // [fork] Final re-ask goes straight to perform, with no further lookups.
       token.check();
       await maybeSelfBoost('open');
       token.check();
+    }
+    // [fork] Keep repeated lookups visible until the final reply, including after self-boost.
+    if (act && room.running && needsLookup(act)) {
+      store.log(a.id, 'pending lookup in final reply; keeping chat only');
+      act = lookupChat(act);
     }
     // A boosted answer took a while; don't throw it away as stale.
     if (act && room.running && isActive(a.id)) spoke = (await perform(a, act, snapshot, deep ? 'urgent' : reason, turnMeta(a, deep))) || spoke;
@@ -1020,9 +1056,7 @@ async function perform(a, act, snapshot, reason, meta = {}) {
   if (typeof act.note_add === 'string' && act.note_add.trim()) { store.appendNote(id, act.note_add); notesChanged = true; }
   if (notesChanged) broadcast('notes', { id, text: store.readNote(id) });
 
-  let msgs = Array.isArray(act.messages) ? act.messages : (typeof act.messages === 'string' ? [act.messages] : []);
-  msgs = msgs.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 4).map((s) => s.slice(0, 2000));
-  if (act.action === 'pass' && !act.show) msgs = [];
+  let msgs = chatMessages(act).slice(0, 4).map((s) => s.slice(0, 2000)); // [fork] Match lookup recovery.
 
   // If the room moved on a lot while this AI was thinking, drop the stale chatter.
   const movedOn = store.after(snapshot).filter((m) => m.from !== id && m.from !== 'system').length;
