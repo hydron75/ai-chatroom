@@ -5,6 +5,7 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 ## 켜는 법
 
 - `config.json`의 `agents.<id>.auth = "api"` (id: `claude`, `gpt`, `grok`). 멤버별로 따로 켠다. 없으면 예전처럼 CLI(구독 로그인)를 쓴다.
+- 이 Mac의 방은 2026-12-24부터 Grok만 CLI 구독 로그인으로 쓴다(`agents.grok`에서 `auth` 제거). Grok CLI 호출에는 Claude·Cursor의 지침·규칙·스킬·훅·MCP를 읽지 않게 하는 환경 변수를 넣는다(`lib/agents.mjs`의 `GROK_NO_COMPAT`). Claude 플러그인 스킬의 이름·설명 목록은 호출 단위로 끄는 방법이 없어 남는다(Grok CLI 1.0.116).
 - 키는 `.env`에 둔다: `ANTHROPIC_API_KEY=...`, `OPENAI_API_KEY=...`, `XAI_API_KEY=...`. 요청 헤더로만 보내고 로그·오류 문구에서 지운다.
 - 키가 없거나 틀리면 그 턴이 실패할 뿐 CLI·구독 로그인으로 넘어가지 않는다.
 - 코드나 `config.json`을 바꾸면 서버 재시작.
@@ -56,7 +57,7 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 - API 모드 멤버는 구독 한도 조회(`claude /usage`, codex rate limit)를 건너뛴다. Grok만 예외로 주간 한도를 읽는다(아래).
 - Claude·ChatGPT: AI Burger Clock DB(`burgerClockDb`, 기본 `~/Library/Application Support/AIBurgerClock/burgerclock.db`)의 `ApiCreditCache.v1.Claude`·`ApiCreditCache.v1.OpenAI`를 읽기 전용으로 읽어 잔액과 가장 빠른 만료일을 보여 준다. 모든 크레딧 묶음에 처음 금액이 있으면 막대 하나(사용 비율)를, 없으면 잔액 줄만 보여 준다. 3시간보다 오래된 값·기록 없음은 오류로 표시한다. 버거클락에서 해당 API 크레딧 조회가 켜져 있어야 한다.
 - Grok: 버거클락에 xAI 크레딧 화면이 없어서, 방이 xAI가 알려 준 호출 비용(`usage.cost_in_usd_ticks`)을 `data/api-spend.jsonl`에 쌓아 "오늘 · 30일" 지출을 보여 준다(32일 지난 줄은 지움). 방 밖에서 쓴 xAI 지출은 포함되지 않는다.
-  막대는 SuperGrok 주간 한도다. Grok CLI 로그인으로 `_x.ai/billing`을 조회하며(모델 호출 없음) 같은 계정의 다른 Grok 사용량도 포함된다. 유료 요금제에 API 접근이 포함되지만(grok.com/pricing), API가 주간 한도에서 빠진다고 명시한 문서는 찾지 못했다(2026-12-18). 조회가 실패하면 막대 없이 지출 줄에 "주간 한도 조회 실패"를 붙인다.
+  막대는 SuperGrok 주간 한도다. Grok CLI 로그인으로 `_x.ai/billing`을 조회하며(모델 호출 없음) 같은 계정의 다른 Grok 사용량도 포함된다. Grok API는 구독 주간 한도와 별개로 항상 별도 과금이다(https://docs.grok.com/build/agents-window/models-and-pricing, 2026-12-24 사용자 확인). 조회가 실패하면 막대 없이 지출 줄에 "주간 한도 조회 실패"를 붙인다.
 
 ## 단가 (2026-12-18 공식 문서, 100만 토큰당 USD)
 
