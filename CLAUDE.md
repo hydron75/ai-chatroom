@@ -46,7 +46,8 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 - 원작자 업데이트와 충돌을 줄이기 위해 원본 파일 수정은 필요한 최소 범위로 한다. 큰 기능은 새 파일로 분리하는 쪽을 먼저 검토한다.
 - 화면 문구·프롬프트를 바꾸면 3개 언어를 같이 맞춘다: `public/i18n.js`, `lib/i18n.mjs`, `lib/prompts/{ko,en,ja}.mjs`.
 - 기본 설정값은 `server.mjs` 맨 위 `DEFAULT_CFG`. 이 Mac 전용 값은 `config.json`에서만 바꾼다.
-- 수정 후: 서버 재시작 → `/api/state` 응답 확인 → 브라우저(`http://localhost:8321`)에서 동작 확인.
+- 수정 후: `verify` 스킬(`.claude/skills/verify/SKILL.md`, 테스트 + 임시 서버). 방 서버는 방장이 켜고 끄므로 묻지 않고 켜거나 재시작하지 않는다.
+- 원칙 문서: [제품](docs/PRODUCT.md), [디자인](docs/DESIGN.md), [위협 모델](docs/SECURITY.md).
 - 안전장치(멤버 채팅 턴의 도구 차단, 작업공간 파일 검사, CSP 샌드박스, 127.0.0.1 바인딩)는 약화하지 않는다.
 - DNS 리바인딩 차단(2026-12-02, `[fork]`): 로컬 서버는 Host가 localhost·IP 주소가 아니면 421로 거절한다(`lib/local-host.mjs`, `server.mjs`의 `http.createServer` 부분, 테스트 `test/local-host.test.mjs`). 외부 접속 서버는 로그인 게이트가 따로 있어 적용하지 않는다. upstream 병합 때 확인한다.
   Grok의 `seePhotos`, `imageEdit`는 PC 파일 접근 위험이 있어 꺼 둔 상태를 유지한다.
@@ -62,7 +63,7 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 ## 이 Mac 환경 (2026-11-08 기준)
 
 - Node.js 26.12.0 (Homebrew)
-- CLI: `~/.local/bin/claude`, `~/.local/bin/codex`, `~/.local/bin/agy`, `~/.local/bin/grok`(1.0.77, `~/.grok/bin`)
+- CLI: `~/.local/bin/claude`, `~/.local/bin/codex`, `~/.local/bin/agy`, `~/.local/bin/grok`(`~/.grok/bin`). 매일 자동 업데이트되므로 버전은 `--version`으로 확인한다
 - Grok 설치 프로그램이 `~/.local/bin/agent` 링크를 만들었다. Cursor CLI의 `agent`와 이름이 겹칠 수 있다.
 
 ## Gemini 규칙 (`[fork]`, 상세·이력은 [docs/GEMINI.md](docs/GEMINI.md))
@@ -80,12 +81,12 @@ DEV_BRIDGE_TOKEN은 방·작업공간·GitHub 어디에도 올리지 않는다.
 
 ## Claude·ChatGPT·Grok API (`[fork]`, 상세 [docs/PROVIDER_API.md](docs/PROVIDER_API.md))
 
-- `agents.<id>.auth = "api"`(claude·gpt·grok)이면 `lib/provider-api.mjs`가 API를 직접 부른다. 키는 `.env`의 `ANTHROPIC_API_KEY`·`OPENAI_API_KEY`·`XAI_API_KEY`, 없거나 틀리면 실패할 뿐 CLI로 넘어가지 않는다. **OpenAI·xAI의 `store: false`는 빼면 안 된다.**
+- `agents.<id>.auth = "api"`(claude·gpt·grok)이면 `lib/provider-api.mjs`가 API를 직접 부른다. 키는 `.env`의 `ANTHROPIC_API_KEY`·`OPENAI_API_KEY`·`XAI_API_KEY`, 없거나 틀리면 실패할 뿐 CLI로 넘어가지 않는다. 이 Mac은 2026-12-24부터 Grok만 CLI 구독 로그인이다. **OpenAI·xAI의 `store: false`는 빼면 안 된다.**
 
 ## Gemini 오프라인 회귀 테스트
 
 - 실행(실제 API·네트워크·CLI 호출 없음, 가짜 키만 사용, macOS·Windows·Linux 및 Node.js 22+ 공용):
   `node scripts/run-tests.mjs`
-- `test/gemini-interactions.test.mjs`, `test/gemini-hardening.test.mjs`, `test/gemini-vertex.test.mjs`, `test/local-host.test.mjs`, `test/burger-credits.test.mjs`, `test/provider-api.test.mjs`, `test/history-pdf.test.mjs`, `test/office.test.mjs`, `test/room-fixes.test.mjs`, `test/world-history.test.mjs`, `test/link-reminder.test.mjs`, `test/repo-invariants.test.mjs`. 공용 모듈은 `test-support/`. 전부 통과해야 한다.
+- `test/*.test.mjs` 전체를 돌린다. 공용 모듈은 `test-support/`. 전부 통과해야 한다.
 - `store: false`(Gemini·OpenAI·xAI)가 빠지거나 `true`가 되면 실패한다. upstream 병합, `lib/gemini-api.mjs`·`lib/provider-api.mjs`·`lib/agents.mjs` 수정 뒤에는 반드시 실행한다.
 - `checks/gemini-hardening.check.mjs`는 선택 실행용이다(`node scripts/run-tests.mjs --checks`). H01~H07은 모두 해결돼 전부 통과해야 하며, 같은 항목이 `test/gemini-hardening.test.mjs`에도 들어 있다.
