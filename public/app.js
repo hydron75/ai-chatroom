@@ -865,11 +865,12 @@ async function send() {
   $('#attachBtn').disabled = true;
   try {
     const r = await api('/api/send', { text, replyTo, [pending?.doc ? 'file' : 'image']: pending ? { name: pending.name, data: pending.data } : undefined });
-    clearReply();
+    if (S.replyTo === replyTo) clearReply(); // [fork] K035: keep a newer reply target.
     if (pending && S.pending === pending) clearAttach(); // [fork] Keep a newer paste or drop.
     if (!r.running) toast(t('toast.roomOff'), 3600);
   } catch (e) {
-    input.value = text;
+    closeMention(); // [fork] K035: its position is off once the text moves
+    if (text) input.value = input.value ? `${text}\n${input.value}` : text; // [fork] K035: keep the new draft.
     autosize();
     toast(e.status === 400 || e.status === 413 ? e.message : t('toast.sendFailed'), 3600);
   } finally {
@@ -1385,31 +1386,53 @@ $('#themeBtn').onclick = () => {
 // ---------------------------------------------------------------------------
 // boot
 
+// [fork] K017: overlapping loads share one SSE queue. Only the latest can apply state and drain it.
+let loading = null;
 async function load() {
-  const st = await api('/api/state');
-  S.room = st.room;
-  S.members = {};
-  for (const m of st.members) S.members[m.id] = m;
-  S.messages = st.messages;
-  S.byId = new Map(st.messages.map((m) => [m.id, m]));
-  S.files = st.files;
-  S.usage = st.usage || {};
-  renderRoom();
-  renderMembers();
-  renderAllMessages();
-  renderWs();
-  toBottom();
+  // Events before this request are already in its response; they only matter if it fails.
+  const current = { before: loading ? [...loading.before, ...loading.events] : [], events: [] };
+  let ok = false;
+  loading = current;
+  try {
+    const st = await api('/api/state');
+    if (loading !== current) return;
+    S.room = st.room;
+    S.members = {};
+    for (const m of st.members) S.members[m.id] = m;
+    S.messages = st.messages;
+    S.byId = new Map(st.messages.map((m) => [m.id, m]));
+    S.files = st.files;
+    S.usage = st.usage || {};
+    renderRoom();
+    renderMembers();
+    renderAllMessages();
+    renderWs();
+    toBottom();
+    ok = true;
+  } catch (e) {
+    if (loading === current) throw e;
+  } finally {
+    if (loading === current) {
+      loading = null;
+      for (const apply of ok ? current.events : [...current.before, ...current.events]) apply();
+    }
+  }
 }
 
 function connect() {
   const es = new EventSource('/events');
-  es.addEventListener('msg', (e) => addMessage(JSON.parse(e.data)));
-  es.addEventListener('msgupdate', (e) => updateMessage(JSON.parse(e.data)));
-  es.addEventListener('members', (e) => setMembers(JSON.parse(e.data)));
-  es.addEventListener('room', (e) => { S.room = JSON.parse(e.data); renderRoom(); });
-  es.addEventListener('ws', (e) => onFiles(JSON.parse(e.data)));
-  es.addEventListener('notes', (e) => onNote(JSON.parse(e.data)));
-  es.addEventListener('usage', (e) => onUsage(JSON.parse(e.data)));
+  const on = (type, apply) => es.addEventListener(type, (e) => {
+    const data = JSON.parse(e.data);
+    if (loading) loading.events.push(() => apply(data));
+    else apply(data);
+  });
+  on('msg', addMessage);
+  on('msgupdate', updateMessage);
+  on('members', setMembers);
+  on('room', (room) => { S.room = room; renderRoom(); });
+  on('ws', onFiles);
+  on('notes', onNote);
+  on('usage', onUsage);
   es.onopen = () => { if (S.hadError) { S.hadError = false; load().catch(() => {}); } };
   es.onerror = () => { S.hadError = true; };
 }

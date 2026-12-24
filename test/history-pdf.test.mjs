@@ -46,18 +46,24 @@ test('history_search: newest 8 hits only, long text cut, decomposed Hangul and p
   assert.match(searchHistory([msg(1, `${'가'.repeat(900)} 한잔마을 ${'나'.repeat(900)}`)], '한잔마을').text, /: ….*한잔마을.*…$/);
 });
 
-const pages = (n) => Array.from({ length: n }, () => '<< /Type /Page /Parent 1 0 R >>').join('\n');
+// [fork] K048: numbered pages and a real object stream index.
+const page = '<< /Type /Page /Parent 1 0 R >>\n';
+const pages = (n) => Array.from({ length: n }, (_, i) => `${i + 2} 0 obj\n${page}endobj`).join('\n');
+function objectStream(index, body, n) {
+  const z = zlib.deflateSync(index + body);
+  return Buffer.concat([Buffer.from(`9 0 obj\n<< /Type /ObjStm /N ${n} /First ${index.length} /Length ${z.length} /Filter /FlateDecode >>\nstream\n`),
+    z, Buffer.from('\nendstream\nendobj\n')]);
+}
 
 test('pdfPages: plain and compressed page objects counted; locked, broken and non-PDF files give 0', () => {
-  assert.equal(pdfPages(Buffer.from(`%PDF-1.4\n<< /Type /Pages /Count 3 >>\n${pages(3)}`)), 3);
-  const z = zlib.deflateSync(Buffer.from(pages(4)));
-  const packed = Buffer.concat([Buffer.from(`%PDF-1.5\n<< /Type /ObjStm /N 4 /Filter /FlateDecode >>\nstream\n`), z, Buffer.from('\nendstream')]);
+  assert.equal(pdfPages(Buffer.from(`%PDF-1.4\n1 0 obj << /Type /Pages /Count 3 >> endobj\n${pages(3)}`)), 3);
+  const index = Array.from({ length: 4 }, (_, i) => `${i + 2} ${i * page.length} `).join('');
+  const packed = Buffer.concat([Buffer.from('%PDF-1.5\n'), objectStream(index, page.repeat(4), 4)]);
   assert.equal(pdfPages(packed), 4);
   assert.equal(pdfPages(Buffer.from(`%PDF-1.4\n${pages(2)}\ntrailer << /Encrypt 9 0 R >>`)), 0);
   assert.equal(pdfPages(Buffer.from(pages(2))), 0);
   assert.equal(pdfPages(Buffer.from('%PDF-1.4 nothing here')), 0);
-  const bomb = zlib.deflateSync(Buffer.alloc(19 * 1024 * 1024, 32));
-  const obj = Buffer.concat([Buffer.from('<< /Type /ObjStm >>\nstream\n'), bomb, Buffer.from('\nendstream\n')]);
+  const obj = objectStream('6 0 ', '<<>>' + ' '.repeat(19 * 1024 * 1024), 1);
   assert.equal(pdfPages(Buffer.concat([Buffer.from(`%PDF-1.5\n${pages(2)}\n`), ...Array(50).fill(obj)])), 0, 'stops unpacking');
 });
 

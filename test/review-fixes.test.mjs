@@ -551,7 +551,8 @@ test('K006: kicking a member aborts its image API and discards a late success af
   await run(reply({ action: 'pass' }));
   cancel('rejoin');
   const before = store.lastId;
-  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  // [fork] K108: real 2x2 PNG without importing the Gemini suite's global offline mocks.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGMM6DnBwMDAxMDAwMDAAAATYgGoi/w1rQAAAABJRU5ErkJggg==', 'base64');
   response.resolve(Response.json({ data: [{ b64_json: png.toString('base64') }] }));
   await flushTurn();
   assert.deepEqual([signal.aborted, store.lastId, store.listFiles().length, a.imageBusy], [true, before, 0, false]);
