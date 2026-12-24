@@ -173,19 +173,34 @@ for (const id of AI_IDS) {
 }
 
 let saveTimer = null;
-function saveSoon() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    for (const id of AI_IDS) store.state.seen[id] = agents[id].seen;
+// [fork] K116: persist read positions now, with one delayed retry on disk failure.
+function saveSeen(retry = true) {
+  for (const id of AI_IDS) store.state.seen[id] = agents[id].seen;
+  try {
     store.saveState();
-  }, 500);
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = null;
+  } catch (e) {
+    console.warn(`[store] saving seen failed: ${e.message}`);
+    if (retry && !saveTimer) saveTimer = setTimeout(() => {
+      saveTimer = null;
+      saveSeen(false);
+    }, 500);
+  }
 }
+if (AI_IDS.some((id) => store.state.seen[id] !== agents[id].seen)) saveSeen(); // [fork] K116: new or corrected, before any new arrivals
 
 const isActive = (id) => room.enabled[id] && avail[id];
 // [fork] A restart or rejoin must never revive an old turn, including its background image.
 function turnToken(a) {
   let stopped = false;
+  const snapshot = store.lastId; // [fork] K118: follow-ups can see the member's own lead-in.
   return {
+    snapshot,
+    visibleMessages(list = store.messages) {
+      if (!this.asked || store.lastId === snapshot) return list; // Keep the initial boost notice.
+      return list.filter((m) => m.id <= snapshot || m.from === a.id);
+    },
     cancel() { stopped = true; },
     get cancelled() { return stopped || !room.running || !isActive(a.id); },
     check() { if (this.cancelled) throw new Error('turn cancelled'); },
@@ -721,8 +736,8 @@ async function askRouted(a, reason, openFile, deep) {
 }
 
 // Photos the user posted since this member last looked (newest 3), for members that can see.
-function unseenUploads(a) {
-  return store.after(a.seen)
+function unseenUploads(unseen) { // [fork] K118: same cutoff as the prompt
+  return unseen
     .filter((m) => m.attach?.upload && fs.existsSync(store.abs(m.attach.path)))
     .slice(-3);
 }
@@ -733,8 +748,12 @@ class ModelCallError extends Error {}
 async function ask(a, reason, openFile, deep = null) {
   const token = a.turn; // [fork] Never build a follow-up from post-cancellation history.
   token.check();
+  // [fork] K118: keep the same history across prompt size adjustments.
+  const messages = token.visibleMessages();
+  const unseen = token.visibleMessages(store.after(a.seen));
+  token.asked = true;
   const canSee = adapters.canSee(a.id);
-  const ups = canSee && !openFile ? unseenUploads(a) : [];
+  const ups = canSee && !openFile ? unseenUploads(unseen) : [];
   const images = openFile?.images ? openFile.images : openFile?.image || openFile?.pdf ? [openFile.image || openFile.pdf] : ups.map((m) => store.abs(m.attach.path));
   const attached = new Set(ups.map((m) => m.id));
   const brief = buildBrief(a.id, cfg, { deep, mode: boostMode(), devOnline: devBridge.online, canSee, canReadPdf: adapters.canReadPdf(a.id) });
@@ -743,7 +762,7 @@ async function ask(a, reason, openFile, deep = null) {
   let hist = cfg.historyForPrompt;
   let turn;
   for (;;) {
-    turn = buildTurn(a.id, { store, cfg: { ...cfg, historyForPrompt: hist }, agent: a, reason, openFile, deepWait, canSee, attached, world: world.summary(a.id, name), reminders: reminders.list });
+    turn = buildTurn(a.id, { store, messages, unseen, cfg: { ...cfg, historyForPrompt: hist }, agent: a, reason, openFile, deepWait, canSee, attached, world: world.summary(a.id, name), reminders: reminders.list });
     if (turn.length <= max || hist <= 8) break;
     hist -= 8;
   }
@@ -790,7 +809,7 @@ async function runTurn(a) {
   a.wakeAt = null;
   a.reason = null;
   setStatus(a, 'reading');
-  const snapshot = store.lastId;
+  const snapshot = token.snapshot; // [fork] K118
   // [fork] Only messages present when this turn started share this attempt.
   const requests = store.after(a.seen).filter((m) => m.from === 'user');
   let seen = snapshot, retry = null;
@@ -871,7 +890,7 @@ async function runTurn(a) {
     if (act?.history_search && room.running) {
       const q = [].concat(act.history_search).join(' ').replace(/\s+/g, ' ').trim().slice(0, 100);
       const t = tx();
-      const f = searchHistory(store.messages, q, { skipLast: a.histShown, nameOf: name });
+      const f = searchHistory(token.visibleMessages(), q, { skipLast: a.histShown, nameOf: name }); // [fork] K118
       r = await askRouted(a, 'open', { rel: t.historyTitle(q), text: f.total ? `${t.historyFound(f.total, f.shown)}\n${f.text}` : t.historyNone }, deep);
       token.check(); // [fork]
       act = r.act ?? lookupChat(act); // [fork]
@@ -881,7 +900,7 @@ async function runTurn(a) {
     // [fork] fetch: the text of a page the owner linked to (lib/link-reader.mjs), same way.
     if (act?.fetch && !cfg.webSearch) act = lookupChat(act); // [fork] no lookup possible, so no actions
     if (act?.fetch && cfg.webSearch && room.running) {
-      const page = await openLink([].concat(act.fetch)[0], store.messages, tx());
+      const page = await openLink([].concat(act.fetch)[0], token.visibleMessages(), tx()); // [fork] K118
       token.check(); // [fork]
       if (a.id === 'gemini' && !adapters.canReadPdf(a.id)) page.text = page.text.slice(0, 12000); // the CLI takes short prompts only
       store.log(a.id, `fetch ${page.rel}: ${page.text.length} chars`);
@@ -907,7 +926,7 @@ async function runTurn(a) {
           opened = { rel: f.rel, image: store.abs(f.rel) };
         } else {
           // No eyes: hand over what the room knows about the picture instead.
-          const src = [...store.messages].reverse().find((m) => m.attach?.path === f.rel)?.attach;
+          const src = [...token.visibleMessages()].reverse().find((m) => m.attach?.path === f.rel)?.attach; // [fork] K118
           const t = tx();
           const about = src?.desc ? t.autoDesc(src.desc) : src?.prompt ? t.artistPrompt(src.prompt) : t.noDesc;
           opened = { rel: f.rel, text: t.blindImage(about) };
@@ -916,8 +935,9 @@ async function runTurn(a) {
         r = await askRouted(a, 'open', opened, deep).catch((e) => {
           if (!(opened.pdf || opened.images) || token.cancelled) throw e; // [fork]
           store.log(a.id, `open ${opened.pdf ? 'pdf' : 'pictures'} failed: ${e.message}`);
-          if (opened.images) return askRouted(a, 'open', { rel: f.rel, text: shorten(openOffice(f, store.abs(f.rel), tx(), { page: act.open_page }).text) }, deep); // the text alone
-          return askRouted(a, 'open', { rel: f.rel, text: tx().pdfFailed }, deep);
+          // [fork] K123: askRouted already exhausted boost. Retry text only on the default model.
+          if (opened.images) return askRouted(a, 'open', { rel: f.rel, text: shorten(openOffice(f, store.abs(f.rel), tx(), { page: act.open_page }).text) }, null);
+          return askRouted(a, 'open', { rel: f.rel, text: tx().pdfFailed }, null);
         });
         token.check(); // [fork]
         act = r.act ?? lookupChat(act); // [fork]
@@ -966,7 +986,6 @@ async function runTurn(a) {
   else if (spark.who === a.id) spark.who = null; // the pick got pulled into a normal turn
   turnRetries[a.id] = retry; // [fork] clear on success, cancellation or exhaustion
   a.seen = Math.max(a.seen, seen);
-  store.state.seen[a.id] = a.seen;
   a.lastEnd = Date.now();
   a.idleAt = null;
   a.turn = null; // [fork] a detached image keeps its own reference
@@ -974,7 +993,7 @@ async function runTurn(a) {
   a.deepNow = false;
   a.turnReason = null;
   a.status = 'idle';
-  saveSoon();
+  saveSeen(); // [fork] K116: save the retry state and read position together
   pushMembers();
 }
 
@@ -1636,6 +1655,7 @@ async function handleApi(req, res, url) {
         a.fails = 0;
         a.seen = store.lastId;
         post({ from: 'system', kind: 'join', by: body.id, text: tx().joined(body.id) });
+        saveSeen(); // [fork] K116: include the rejoining member's new read position
       } else {
         cancelTurnRetry(a); // [fork]
         // [fork] K010: a departed member's pending turn must not block maybeSpark.
@@ -1646,8 +1666,8 @@ async function handleApi(req, res, url) {
         killAll(body.id); // [fork] only this member's chat and image CLIs
         abortApi(body.id); // [fork]
         post({ from: 'system', kind: 'leave', by: body.id, text: tx().left(body.id) });
+        store.saveState();
       }
-      store.saveState();
       pushMembers();
     }
     return sendJson(res, 200, { ok: true });
