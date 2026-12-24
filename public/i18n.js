@@ -42,7 +42,7 @@ const ko = {
   'power.on': '방 켜기',
   'power.stop': '켜져 있음 · 끄기',
   'power.wake': '깨우기',
-  'offbar.off': '방이 꺼져 있어. 지금은 아무도 안 봐.',
+  'offbar.off': '방이 꺼져 있어. 켜면 멤버들이 읽어.', // [fork] Photos may still get a description.
   'offbar.sleeping': '다들 자는 중이야. 말 걸면 깨어나.',
   'stat.calls': '지금까지 AI 호출 {n}회',
 
@@ -265,7 +265,7 @@ const en = {
   'power.on': 'Start room',
   'power.stop': 'Stop room',
   'power.wake': 'Wake up',
-  'offbar.off': 'The room is off. Nobody’s reading right now.',
+  'offbar.off': 'The room is off. Members will read once it’s back on.', // [fork] Photos may still get a description.
   'offbar.sleeping': 'Everyone’s asleep. Say something to wake them up.',
   'stat.calls': 'AI calls so far: {n}',
 
@@ -478,7 +478,7 @@ const ja = {
   'power.on': 'ルームを開始',
   'power.stop': 'ルームを停止',
   'power.wake': '起こす',
-  'offbar.off': 'ルームはオフです。いまは誰も見ていません。',
+  'offbar.off': 'ルームはオフです。オンにするとメンバーが読みます。', // [fork] Photos may still get a description.
   'offbar.sleeping': 'みんなおやすみ中です。話しかけると起きます。',
   'stat.calls': 'これまでのAI呼び出し: {n}回',
 
