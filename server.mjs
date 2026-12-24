@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { setLang, getLang, pick, LANG_DEFAULTS } from './lib/i18n.mjs';
+import { setLang, getLang, pick, LANG_DEFAULTS, messageTooLong } from './lib/i18n.mjs'; // [fork]
 import { Store } from './lib/store.mjs';
 import { searchHistory } from './lib/history-search.mjs'; // [fork]
 import { openPdf, pdfPages, PDF_MAX_BYTES, PDF_MAX_PAGES } from './lib/pdf.mjs'; // [fork]
@@ -191,7 +191,7 @@ function turnToken(a) {
     check() { if (this.cancelled) throw new Error('turn cancelled'); },
   };
 }
-const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep', 'remind']); // [fork]
+const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep', 'remind', 'error', 'dev']); // [fork] K121/K122
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const name = (id) => displayName(id, cfg.userName);
@@ -707,7 +707,7 @@ async function askRouted(a, reason, openFile, deep) {
   try {
     const act = await ask(a, reason, openFile, deep);
     token.check();
-    return { act, deep };
+    return { act, deep, openFile }; // [fork] Keep the exact lookup that produced this reply.
   } catch (e) {
     if (!deep || token.cancelled) throw e; // [fork] no fallback call for a cancelled turn
     const msg = String(e.message || e);
@@ -797,6 +797,8 @@ async function runTurn(a) {
   let spoke = false;
   // Routing is decided fresh every turn (see lib/router.mjs); no boost unless something asks for it.
   let deep = hasBoost(a.id) ? router.decide(a.id, store, a.seen, boostMode()) : null;
+  let boostStarted = !!deep; // [fork] A fallback to default must not re-arm boost.
+  let opened; // [fork] Keep temporary pictures through any self-boost.
   a.retryable = requests.length > 0; // [fork] boosted turns too; only their notice repeats
   try {
     if (deep) startDeep(a, deep);
@@ -805,8 +807,10 @@ async function runTurn(a) {
     a.retryable = false; // [fork] Close the retry window before any action, lead-in or follow-up.
     let act = r.act;
     deep = r.deep;
-    const selfAsk = act?.boost ?? act?.deep;
-    if (!deep && selfAsk && hasBoost(a.id) && boostMode() === 'auto' && room.running) {
+    // [fork] K028: share the self-boost flow between the first and final lookup replies.
+    async function maybeSelfBoost(askReason) {
+      const selfAsk = act?.boost ?? act?.deep;
+      if (boostStarted || !selfAsk || !hasBoost(a.id) || boostMode() !== 'auto' || !room.running) return;
       if (selfBoostWait(a) > 0) {
         store.log(a.id, 'boost requested while cooling down; answering as usual');
       } else {
@@ -815,13 +819,34 @@ async function runTurn(a) {
         const lead = Array.isArray(act.messages) ? act.messages.filter(Boolean).slice(0, 1) : [];
         if (lead.length) spoke = await perform(a, { action: 'say', messages: lead, reply_to: act.reply_to }, snapshot, 'urgent', turnMeta(a, null));
         token.check(); // [fork] before announcing or requesting a self-boost
+        boostStarted = true; // [fork]
         startDeep(a, deep);
-        r = await askRouted(a, reason, null, deep);
+        const before = act; // [fork] K028
+        // [fork] K028: after a lookup, a failed or unreadable boosted reply keeps the earlier chat,
+        // minus the lead-in, shown as the default model's.
+        const keepChat = () => {
+          const rest = lookupChat({ ...before, messages: Array.isArray(before.messages) ? before.messages.filter(Boolean).slice(lead.length) : before.messages });
+          act = rest && (!Array.isArray(rest.messages) || rest.messages.length) ? rest : null;
+          deep = null;
+          a.deepNow = false;
+          pushMembers();
+        };
+        try {
+          r = await askRouted(a, askReason, r.openFile, deep); // [fork]
+        } catch (e) {
+          if (askReason !== 'open' || token.cancelled) throw e;
+          store.log(a.id, `boosted follow-up failed: ${String(e.message || e).slice(0, 200)}`);
+          keepChat();
+          return;
+        }
         token.check(); // [fork]
         act = r.act;
         deep = r.deep;
+        if (!act && askReason === 'open') keepChat();
       }
     }
+    await maybeSelfBoost(reason); // [fork]
+    token.check(); // [fork]
     // world_shot: photograph the 3D world, post it, and show it to the member (like "open").
     if (act?.world_shot && room.running) {
       const shot = await takeWorldShot(a.id, act.world_shot);
@@ -867,7 +892,7 @@ async function runTurn(a) {
       if (act) delete act.fetch;
     }
     if (act?.open && room.running) {
-      let opened, shorten; // [fork] declared out here for the retry and the cleanup below
+      let shorten; // [fork] also used by the text-only retry
       try {
         const f = store.readFile(act.open);
         if (f.pdf) {
@@ -901,9 +926,12 @@ async function runTurn(a) {
         if (token.cancelled) throw e; // [fork] propagate through the temporary-file cleanup
         act = lookupChat(act); // [fork] file access or re-ask failed
         store.log(a.id, `open failed: ${e.message}`);
-      } finally {
-        if (opened?.dir) fs.rm(opened.dir, { recursive: true, force: true, maxRetries: 3 }, () => {}); // [fork]
       }
+    }
+    if (r.openFile) { // [fork] Final re-ask goes straight to perform, with no further lookups.
+      token.check();
+      await maybeSelfBoost('open');
+      token.check();
     }
     // A boosted answer took a while; don't throw it away as stale.
     if (act && room.running && isActive(a.id)) spoke = (await perform(a, act, snapshot, deep ? 'urgent' : reason, turnMeta(a, deep))) || spoke;
@@ -930,6 +958,8 @@ async function runTurn(a) {
         }
       }
     }
+  } finally { // [fork] Release temporary pictures even on cancellation.
+    if (opened?.dir) fs.rm(opened.dir, { recursive: true, force: true, maxRetries: 3 }, () => {}); // [fork]
   }
   if (reason === 'idle' && !spoke) a.idleStreak++;
   if (reason === 'spark') sparkDone(a, spoke);
@@ -1530,7 +1560,10 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true, msg, running: room.running });
   }
   if (p === '/api/send') {
-    let text = String(body.text ?? '').trim().slice(0, 4000);
+    // [fork] Reject long messages before processing commands or saving attachments.
+    let text = String(body.text ?? '').trim();
+    const limit = 4000;
+    if (text.length > limit) return sendJson(res, 400, { error: messageTooLong(text.length, limit) });
     const hasImage = !!body.image?.data;
     const hasFile = !hasImage && !!body.file?.data; // [fork]
     if (!text && !hasImage && !hasFile) return sendJson(res, 400, { error: 'empty' });
@@ -1605,6 +1638,11 @@ async function handleApi(req, res, url) {
         post({ from: 'system', kind: 'join', by: body.id, text: tx().joined(body.id) });
       } else {
         cancelTurnRetry(a); // [fork]
+        // [fork] K010: a departed member's pending turn must not block maybeSpark.
+        a.wakeAt = null;
+        a.reason = null;
+        a.idleAt = null;
+        if (spark.who === a.id) spark.who = null;
         killAll(body.id); // [fork] only this member's chat and image CLIs
         abortApi(body.id); // [fork]
         post({ from: 'system', kind: 'leave', by: body.id, text: tx().left(body.id) });

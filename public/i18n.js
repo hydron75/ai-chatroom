@@ -151,6 +151,7 @@ const ko = {
   'upload.types': '사진(PNG, JPG, GIF, WEBP)이나 문서(PDF, DOCX, XLSX, PPTX)만 올릴 수 있어',
   'upload.docMax': '문서는 10MB까지만 돼',
   'upload.gifMax': '움짤은 2MB까지만 돼',
+  'upload.preparing': '첨부 파일을 준비 중이야. 잠시 후 다시 보내줘', // [fork]
   'upload.shrinkFailed': '2MB 안으로 못 줄였어. 더 작은 사진으로 해줘',
   'upload.pastedName': '붙여넣은 사진',
   'sticker.label': '스티커',
@@ -165,6 +166,7 @@ const ko = {
   'toast.reactFailed': '반응을 못 보냈어',
   'toast.roomOff': '방이 꺼져 있어서 아무도 못 봐. 켜면 읽을 거야.',
   'toast.sendFailed': '못 보냈어. 서버 확인해줘.',
+  'toast.messageTooLong': '메시지가 {length}자야. {limit}자 이내로 줄여줘.', // [fork]
   'toast.refreshFailed': '새로고침 실패',
 
   // workspace panel
@@ -366,6 +368,7 @@ const en = {
   'upload.types': 'Only images (PNG, JPG, GIF, WEBP) and documents (PDF, DOCX, XLSX, PPTX) can be uploaded',
   'upload.docMax': 'Documents can be up to 10 MB',
   'upload.gifMax': 'Animated GIFs can be up to 2 MB',
+  'upload.preparing': 'Preparing the attachment. Try sending again shortly.', // [fork]
   'upload.shrinkFailed': 'Couldn’t get it under 2 MB. Try a smaller photo.',
   'upload.pastedName': 'Pasted image',
   'sticker.label': 'Stickers',
@@ -379,6 +382,7 @@ const en = {
   'toast.reactFailed': 'Couldn’t send the reaction',
   'toast.roomOff': 'The room is off, so nobody will see this. They’ll read it once it’s on.',
   'toast.sendFailed': 'Couldn’t send. Check the server.',
+  'toast.messageTooLong': 'Your message has {length} characters. The limit is {limit}.', // [fork]
   'toast.refreshFailed': 'Refresh failed',
 
   'tab.files': 'Workspace',
@@ -577,6 +581,7 @@ const ja = {
   'upload.types': 'アップロードできるのは画像(PNG・JPG・GIF・WEBP)と文書(PDF・DOCX・XLSX・PPTX)だけです',
   'upload.docMax': '文書は10MBまでです',
   'upload.gifMax': 'GIFアニメは2MBまでです',
+  'upload.preparing': '添付の準備中です。少し待ってから送信してください。', // [fork]
   'upload.shrinkFailed': '2MB以下に縮小できませんでした。もっと小さい写真を使ってください',
   'upload.pastedName': '貼り付けた画像',
   'sticker.label': 'スタンプ',
@@ -590,6 +595,7 @@ const ja = {
   'toast.reactFailed': 'リアクションを送れませんでした',
   'toast.roomOff': 'ルームがオフなので誰も見ていません。オンにすると読まれます。',
   'toast.sendFailed': '送信できませんでした。サーバーを確認してください。',
+  'toast.messageTooLong': 'メッセージは現在{length}文字です。{limit}文字以内にしてください。', // [fork]
   'toast.refreshFailed': '更新に失敗しました',
 
   'tab.files': 'ワークスペース',

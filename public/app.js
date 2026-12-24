@@ -36,6 +36,7 @@ const S = {
   room: {}, members: {}, messages: [], byId: new Map(), files: [], notes: {}, usage: {},
   replyTo: null, openPath: null, tab: 'files', stuck: true, unseen: 0,
   freshFiles: new Set(), hadError: false, mention: null, pending: null, sending: false,
+  attachSeq: 0, preparingAttach: false, // [fork] Track the latest accepted pick.
 };
 
 const app = $('#app');
@@ -702,26 +703,34 @@ async function shrinkImage(file) {
 
 async function pickImage(file) {
   if (!file) return;
-  if (DOC_EXT.includes(extOf(file.name))) { // [fork]
+  // [fork] Only a valid pick replaces the previous attachment or preparation.
+  const doc = DOC_EXT.includes(extOf(file.name));
+  if (doc) {
     if (file.size > DOC_MAX) { toast(t('upload.docMax')); return; }
-    clearAttach();
-    S.pending = { name: file.name, size: file.size, data: await readAsDataUrl(file), doc: true };
-    renderAttach();
-    input.focus();
-    return;
+  } else {
+    if (!UPLOAD_TYPES.includes(file.type)) { toast(t('upload.types')); return; }
+    if (file.type === 'image/gif' && file.size > UPLOAD_MAX) { toast(t('upload.gifMax')); return; }
   }
-  if (!UPLOAD_TYPES.includes(file.type)) { toast(t('upload.types')); return; }
-  let blob = file;
-  let shrunk = false;
-  if (file.size > UPLOAD_MAX) {
-    if (file.type === 'image/gif') { toast(t('upload.gifMax')); return; }
-    try { blob = await shrinkImage(file); } catch { blob = null; }
-    if (!blob) { toast(t('upload.shrinkFailed'), 3600); return; }
-    shrunk = true;
-  }
+
+  const seq = ++S.attachSeq;
+  S.preparingAttach = true;
   clearAttach();
-  const data = await readAsDataUrl(blob);
-  S.pending = { name: file.name || t('upload.pastedName'), size: blob.size, data, url: URL.createObjectURL(blob), shrunk, orig: file.size };
+  const shrunk = !doc && file.size > UPLOAD_MAX;
+  try {
+    const blob = shrunk ? await shrinkImage(file).catch(() => null) : file;
+    if (seq !== S.attachSeq) return;
+    if (!blob) { toast(t('upload.shrinkFailed'), 3600); return; }
+    const data = await readAsDataUrl(blob);
+    if (seq !== S.attachSeq) return;
+    S.pending = doc
+      ? { name: file.name, size: file.size, data, doc: true }
+      : { name: file.name || t('upload.pastedName'), size: blob.size, data, url: URL.createObjectURL(blob), shrunk, orig: file.size };
+  } catch {
+    if (seq === S.attachSeq) toast(t('viewer.readFailed'));
+    return;
+  } finally {
+    if (seq === S.attachSeq) S.preparingAttach = false;
+  }
   renderAttach();
   input.focus();
 }
@@ -835,10 +844,18 @@ document.addEventListener('keydown', (e) => {
 });
 
 async function send() {
+  // [fork] Keep the draft intact until its attachment is ready.
+  if (S.preparingAttach) { toast(t('upload.preparing')); return; }
   const text = input.value.trim();
   const pending = S.pending;
   if (!text && !pending) return;
   if (S.sending) return;
+  // [fork] Check the trimmed text before clearing the draft.
+  const limit = 4000;
+  if (text.length > limit) {
+    toast(t('toast.messageTooLong', { length: text.length, limit }), 3600);
+    return;
+  }
   const replyTo = S.replyTo;
   input.value = '';
   autosize();
@@ -849,7 +866,7 @@ async function send() {
   try {
     const r = await api('/api/send', { text, replyTo, [pending?.doc ? 'file' : 'image']: pending ? { name: pending.name, data: pending.data } : undefined });
     clearReply();
-    if (pending) clearAttach();
+    if (pending && S.pending === pending) clearAttach(); // [fork] Keep a newer paste or drop.
     if (!r.running) toast(t('toast.roomOff'), 3600);
   } catch (e) {
     input.value = text;
