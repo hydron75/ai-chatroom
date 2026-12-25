@@ -99,4 +99,6 @@ test('vertexToken: passes windowsHide, caches per gcloud path, and clears on 401
   assert.equal(await getB(), 'FAKE_VERTEX_TOKEN_2');
   assert.equal(await getA(), 'FAKE_VERTEX_TOKEN_3');
   assert.equal(seen.length, 3);
+  // [fork] always the application-default login, never whichever account gcloud has active.
+  for (const { args } of seen) assert.deepEqual(args, ['auth', 'application-default', 'print-access-token']);
 });

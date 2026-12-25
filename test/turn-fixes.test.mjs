@@ -211,6 +211,7 @@ for (const [label, text] of [
   ['a long paragraph and three short ones', ['가'.repeat(3900), 'b', 'c', 'd'].join('\n\n')],
   ['an oversized fourth bubble', ['a', 'b', 'c', 'd'.repeat(1900), 'e'.repeat(1900)].join('\n\n')],
   ['an emoji at the limit', 'a'.repeat(1999) + '😀' + 'b'.repeat(1999)],
+  ['a first sentence that ends past the limit', '가'.repeat(2000) + '누락금지'.repeat(100) + '. 끝'],
   ['early breaks before a long unbroken suffix', 'a\n\nb\nc. ' + '😀'.repeat(1996)],
 ]) {
   test(`plain prose preserves ${label} in at most four intact bubbles`, () => {
@@ -367,4 +368,10 @@ test('R11: a fallback that adds boost to a lookup or a note is handled, not reje
   await run(null, { boost: 'again', note_add: 'remember this' });
   assert.equal(a.lastError, '');
   assert.match(fs.readFileSync(path.join(store.notesDir, `${a.id}.md`), 'utf8'), /remember this/);
+});
+
+test('a reply given as one string is not lost when the boosted and default calls both fail', async (t) => {
+  const { a, run, chat } = turnRoom(t);
+  await run(open, { boost: 'inspect', messages: 'saved' }, null, null);
+  assert.deepEqual([chat(), a.lastError, a.fails], [['saved'], '', 0]);
 });

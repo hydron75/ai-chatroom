@@ -2,10 +2,14 @@
 // "schedule" (lib/reminders.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import dns from 'node:dns';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import zlib from 'node:zlib';
 const { publicAddress, sharedLink, pageText, readLink, openLink } = await import('../lib/link-reader.mjs');
 const { Reminders } = await import('../lib/reminders.mjs');
@@ -124,4 +128,42 @@ test('a reply with only fetch or schedule counts; fetch is offered only when web
   assert.ok(brief(true).includes('"fetch"'));
   assert.ok(!brief(false).includes('"fetch"'));
   assert.ok(brief(false).includes('"schedule"') && !brief(true).includes('undefined'));
+});
+
+test('a name that also points inside the home network is refused, before and after a redirect', async (t) => {
+  const answers = { 'ok.example': ['93.184.216.34'], 'mixed.example': ['192.168.0.1', '93.184.216.34'] };
+  t.mock.method(dns, 'lookup', (name, opts, cb) => cb(null, answers[name].map((address) => ({ address, family: 4 }))));
+  const reached = [];
+  let all;
+  t.mock.method(https, 'get', (url, opts, respond) => {
+    const req = new EventEmitter();
+    opts.lookup(url.hostname, { all }, (e, address) => setImmediate(() => {
+      if (e) { req.emit('error', e); return; }
+      reached.push([url.hostname, all ? address[0].address : address]);
+      const res = Readable.from([Buffer.from('private')]);
+      res.statusCode = url.hostname === 'ok.example' ? 302 : 200;
+      res.headers = { location: 'https://mixed.example/', 'content-type': 'text/plain' };
+      respond(res);
+    }));
+    return req;
+  });
+  for (all of [true, false]) {
+    reached.length = 0;
+    await assert.rejects(readLink('https://mixed.example/'), { code: 'BLOCKED' });
+    await assert.rejects(readLink('https://ok.example/'), { code: 'BLOCKED' });
+    assert.deepEqual(reached, [['ok.example', '93.184.216.34']]);
+  }
+});
+
+test('reminders: one checked a little late still goes out once, and later ones wait', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'remind-late-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, 'data'));
+  const now = new Date(2026, 11, 18, 20, 0).getTime();
+  const r = new Reminders(home);
+  const first = r.add('gpt', { at: '2026-12-19T10:00', text: 'first' }, now);
+  r.add('gpt', { at: '2026-12-19T11:00', text: 'second' }, now);
+  assert.deepEqual(new Reminders(home).due(first.at + 123456).map((x) => x.text), ['first']);
+  const again = new Reminders(home);
+  assert.deepEqual([again.due(first.at + 123456), again.list.map((x) => x.text)], [[], ['second']]);
 });
