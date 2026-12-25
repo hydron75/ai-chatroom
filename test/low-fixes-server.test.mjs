@@ -22,7 +22,7 @@ function turnRoom(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'low-server-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const store = new Store(dir);
-  const calls = [], warnings = [];
+  const calls = [], warnings = [], linked = [];
   const noop = () => {};
   store.log = noop;
   const cfg = {
@@ -37,7 +37,7 @@ function turnRoom(t) {
     cfg, store, fs, path, HOME_DIR: dir, adapters, AI_IDS: ['claude'], avail: { claude: true },
     Router, MEMBERS, displayName, canGenerateImage, pick, getLang, buildBrief, buildTurn, parseAction, modelLabel,
     devBridge: { notify: noop }, reminders: { list: [] }, world: { summary: () => '', look: () => 'map', begin: noop, commit: noop },
-    shootWorld: async () => Buffer.from('png'), openLink: async (rel) => ({ rel, text: 'page' }), searchHistory, openPdf,
+    shootWorld: async () => Buffer.from('png'), openLink: async (rel, messages) => { linked.push(messages.map((m) => m.text)); return { rel, text: 'page' }; }, searchHistory, openPdf,
     openOffice: (f, file, tx, opts) => ({ text: 'document body', images: opts.canSee ? ['picture.png'] : undefined }),
     withApiTag: (_, fn) => fn(), formatUsageLog: () => '', pushUsageSoon: noop,
     setInterval: noop, killAll: noop, abortApi: noop, sendJson: noop,
@@ -58,11 +58,11 @@ function turnRoom(t) {
     await runTurn(a);
   };
   const flush = () => { const fn = delayed; delayed = null; fn(); };
-  return { store, cfg, a, router, run, member, calls, warnings, flush, saved: () => new Store(dir).state };
+  return { store, cfg, a, router, run, member, calls, warnings, linked, flush, saved: () => new Store(dir).state };
 }
 
 test('K118: all lookups keep the original request, skip recent hits and leave live stale detection intact', async (t) => {
-  const { store, cfg, a, run, calls } = turnRoom(t);
+  const { store, cfg, a, run, calls, linked } = turnRoom(t);
   cfg.historyForPrompt = 2;
   fs.writeFileSync(store.abs('notes.md'), 'file');
   store.addMessage({ from: 'gpt', text: 'match archive' });
@@ -80,6 +80,8 @@ test('K118: all lookups keep the original request, skip recent hits and leave li
     assert.ok(turn.includes('match request'));
     assert.ok(!/late|#4\b|#5\b|#6\b/.test(turn));
   }
+  assert.equal(linked.length, 1); // [fork] N54: a link posted during the turn is not readable yet
+  assert.ok(linked[0].includes('match request') && !linked[0].some((text) => /late/.test(text)));
   assert.match(calls[3].turn, /▶ #1 .*match archive/);
   assert.equal(calls[3].turn.match(/match request/g).length, 1);
   assert.equal(a.seen, request.id);
@@ -183,4 +185,15 @@ test('K116: failed synchronous save releases the member, logs and retries after 
   member(true);
   assert.doesNotThrow(flush);
   assert.match(warnings.at(-1), /EIO/);
+});
+
+test('R10: a second world_shot is still a pending lookup, so the file work beside it is held back', async (t) => {
+  const { store, a, run, calls } = turnRoom(t);
+  fs.writeFileSync(store.abs('keep.md'), 'keep');
+  store.addMessage({ from: 'user', text: 'look around' });
+  await run({ world_shot: true }, { world_shot: { night: true }, messages: ['done'], files: [{ op: 'delete', path: 'keep.md' }] });
+  assert.equal(calls.length, 2);
+  assert.equal(a.lastError, '');
+  assert.ok(store.messages.some((m) => m.text === 'done'));
+  assert.ok(fs.existsSync(store.abs('keep.md')));
 });

@@ -57,6 +57,11 @@ test('pdfPages rejects a missing stream boundary even after a complete page tree
   assert.equal(pdfPages(file), 0);
 });
 
+test('R21: pdfPages rejects a file cut off inside a page that follows complete ones', () => {
+  assert.equal(pdfPages(pdf(obj(1, '<</Type/Page>>'), '2 0 obj <</Type/Page>>')), 0);
+  assert.equal(pdfPages(pdf(pages, '51 0 obj <</Type/Page>>\n')), 0);
+});
+
 test('pdfPages finds the trailer root past a quoted dictionary terminator', () => {
   const file = pdf(pages, obj(51, '<</Type/Catalog /Pages 52 0 R>>'), obj(52, '<</Type/Pages /Kids[1 0 R]>>'),
     obj(53, '<</Type/Catalog /Pages 54 0 R>>'), obj(54, '<</Type/Pages /Kids[1 0 R 2 0 R]>>'),
@@ -137,6 +142,23 @@ test('long redirect values stay hidden even inside words, titles and metadata', 
   const page = await redirected(t, '?key=private#hidden', html, 'text/html');
   assert.doesNotMatch(JSON.stringify(page), /private|hidden/);
   assert.deepEqual([page.title, page.about, page.text], ['a', 'b!', 'c!']);
+});
+
+test('R20: a long fragment is hidden inside words, and a fragment shared in chat is kept', async (t) => {
+  const page = await redirected(t, '#private', 'word#private! [#private2]');
+  assert.doesNotMatch(page.text, /private/);
+  t.mock.restoreAll();
+  let first = true;
+  t.mock.method(https, 'get', (url, opts, respond) => {
+    const res = Readable.from([Buffer.from('open doc?pin=1234#read now')]);
+    res.statusCode = first ? 302 : 200;
+    res.headers = first ? { location: 'doc?pin=1234#read' } : { 'content-type': 'text/plain' };
+    first = false;
+    respond(res);
+    return res;
+  });
+  const shared = await readLink('https://example.invalid/go#read');
+  assert.deepEqual([shared.url, shared.text], ['https://example.invalid/doc#read', 'open doc#read now']);
 });
 
 // [fork] R12: "&" and "#" end a short value, and the host may be written in other ways.

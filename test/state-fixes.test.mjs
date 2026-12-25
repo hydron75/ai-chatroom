@@ -67,6 +67,26 @@ test('Store propagates a failed rename and leaves the damaged original in place'
   assert.deepEqual(backups(path.dirname(file)), []);
 });
 
+test('R29: Store propagates a failed backup reservation and leaves the damaged original in place', (t) => {
+  const root = home(t);
+  const file = path.join(root, 'data', 'state.json');
+  fs.writeFileSync(file, '{"seen":');
+  const write = fs.writeFileSync;
+  for (const code of ['EACCES', 'ENOSPC', 'ENAMETOOLONG']) {
+    let tries = 0;
+    const mock = t.mock.method(fs, 'writeFileSync', (to, data, options) => {
+      if (options?.flag !== 'wx') return write(to, data, options);
+      if (++tries > 3) return write(to, data, options);
+      throw Object.assign(new Error(code), { code });
+    });
+    assert.throws(() => new Store(root), { code });
+    mock.mock.restore();
+    assert.equal(tries, 1);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"seen":');
+    assert.deepEqual(backups(path.dirname(file)), []);
+  }
+});
+
 test('Store leaves missing and valid state files alone', (t) => {
   const root = home(t);
   const store = new Store(root);
@@ -84,12 +104,18 @@ test('UsageMonitor omits delta30 only for credit and keeps its series', (t) => {
   const now = 3600000;
   t.mock.method(Date, 'now', () => now);
   const usage = new UsageMonitor(home(t), {});
-  usage.hist.gpt = [{ at: now - 60000, w: { credit: 20, week: 10 } }, { at: now, w: { credit: 25, week: 12 } }];
-  usage.latest.gpt = { windows: [{ id: 'credit', usedPct: 25 }, { id: 'week', usedPct: 12 }] };
-  const [credit, week] = usage.view().gpt.windows;
-  assert.equal(Object.hasOwn(credit, 'delta30'), false);
-  assert.deepEqual(credit.series, [[now - 60000, 20], [now, 25]]);
-  assert.equal(week.delta30.pct, 2);
+  const ids = Object.keys(usage.hist); // [fork] R31: every member, not just one
+  assert.deepEqual([...ids].sort(), ['claude', 'gemini', 'gpt', 'grok']);
+  for (const id of ids) {
+    usage.hist[id] = [{ at: now - 60000, w: { credit: 20, week: 10 } }, { at: now, w: { credit: 25, week: 12 } }];
+    usage.latest[id] = { windows: [{ id: 'credit', usedPct: 25 }, { id: 'week', usedPct: 12 }] };
+  }
+  for (const id of ids) {
+    const [credit, week] = usage.view()[id].windows;
+    assert.equal(Object.hasOwn(credit, 'delta30'), false, id);
+    assert.deepEqual(credit.series, [[now - 60000, 20], [now, 25]]);
+    assert.equal(week.delta30.pct, 2);
+  }
 });
 
 // [fork] Render the actual usage line with the page dictionary and a minimal DOM.
@@ -104,18 +130,18 @@ test('The usage line shows total credit used and keeps the pending message for a
     t, esc: String, sparkline() {},
     el: (_, cls, innerHTML) => ({
       cls, innerHTML, children: [], append(...nodes) { this.children.push(...nodes); },
-      querySelector: () => ({}), setAttribute() {},
+      parts: {}, querySelector(sel) { return this.parts[sel] ??= {}; }, setAttribute() {},
     }),
   });
-  function line(w) {
-    const card = windowBlock({ usedPct: 25, remainingPct: 75, ...w });
-    const span = card.children.find((n) => n.cls === 'u-stats').children[0];
-    return span.textContent ?? span.innerHTML;
-  }
+  const stat = (w) => windowBlock({ usedPct: 25, remainingPct: 75, ...w }).children.find((n) => n.cls === 'u-stats').children[0];
+  const line = (w) => stat(w).textContent ?? stat(w).innerHTML;
   assert.equal(line({ id: 'credit' }), '사용 25%');
   assert.equal(line({ id: 'week' }), '사용 25%');
   assert.equal(line({ id: 'week', delta30: null }), t('usage.recentPending'));
   assert.equal(line({ id: 'week', delta30: { coveredMs: 1800000, pct: 2 } }), t('usage.recentUsed'));
+  for (const [pct, shown] of [[2, '2%'], [2.25, '2.3%'], [0, '0%']]) { // [fork] R31: the number itself
+    assert.equal(stat({ id: 'week', delta30: { coveredMs: 1800000, pct } }).parts.b.textContent, t('usage.pp', { pct: shown }));
+  }
 });
 
 // [fork] Photo handling depends on room state and each member's capabilities.

@@ -66,6 +66,7 @@ test('K045: skip damaged entries, warn and keep the original alongside surviving
   const r = new Reminders(root);
   assert.deepEqual(r.list, [good, { ...good, id: 2 }]);
   assert.ok(warn.mock.callCount());
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'reminders.json'), 'utf8')).list, [good, { ...good, id: 2 }]); // [fork] N56: saved at start
   r.cancel(1);
   assert.deepEqual(new Reminders(root).list, [{ ...good, id: 2 }]);
   const copy = fs.readdirSync(data).find((f) => f.startsWith('reminders.broken-'));

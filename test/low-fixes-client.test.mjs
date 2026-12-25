@@ -297,3 +297,9 @@ test('N25: setup stops at a config file it cannot use instead of offering test c
     assert.equal(process.exitCode, cfg ? undefined : 1);
   }
 });
+
+test('N55: an absolute redirect also hides the path the page repeats without its host', async (t) => {
+  fakePage(t, ['https://other.invalid/file?key=private#hidden'], '<p>open /file?key=private#hidden or /file?key=private</p>');
+  const page = await readLink('https://example.invalid/go');
+  assert.equal(page.text.trim(), 'open /file or /file');
+});
