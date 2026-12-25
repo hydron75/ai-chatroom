@@ -18,18 +18,18 @@
 
 ## 움직임과 접근성
 
-- 움직임은 새 메시지 등장이나 상태 변화처럼 짧게만 쓴다. `prefers-reduced-motion`이면 모두 끈다.
+- 움직임은 새 메시지 등장이나 상태 변화처럼 짧게만 쓴다. `prefers-reduced-motion`이면 CSS 애니메이션과 전환을 모두 끈다. 예외: 인용한 메시지로 가는 부드러운 스크롤은 남고, 건축 월드의 눈은 자동으로 켜지지 않을 뿐 방장이 켜 둔 설정이 있으면 내린다.
 - 키보드 초점 표시(`:focus-visible`)를 지우지 않는다. 글자 없는 버튼과 스위치에는 `aria-label`을 단다.
 
 ## 문구
 
-- 화면 문구는 `public/i18n.js`에 세 언어로 넣고 코드에 직접 쓰지 않는다. 키가 빠지면 `test/repo-invariants.test.mjs`가 실패한다.
+- 화면 문구는 `public/i18n.js`에 세 언어로 넣고 코드에 직접 쓰지 않는다. 한 언어에서만 빠진 키나 코드에 그대로 적힌 키가 없으면 `test/repo-invariants.test.mjs`가 실패한다. `boost.hint.${bm}`처럼 조합하는 키는 세 언어에서 모두 빠지면 잡지 못하므로 직접 확인한다.
 - 한국어 방 화면과 서버 메시지는 짧은 반말이다. 오류에는 무엇이 안 됐는지와 다음에 할 일을 적는다.
 
 ## 구현
 
 - 빌드 도구와 프레임워크 없이 HTML·CSS·JavaScript 파일을 그대로 보낸다. 외부에서 받는 것은 Pretendard 글꼴과 three.js(건축 월드)뿐이다.
-- 멤버나 방장이 쓴 글을 `innerHTML`에 넣을 때는 `esc()`를 거친다. 멤버가 만든 HTML은 `/ws/` 주소의 iframe으로만 보여 준다([SECURITY.md](SECURITY.md)).
+- 멤버나 방장이 쓴 글을 `innerHTML`에 넣을 때는 `esc()`를 거친다. 멤버가 만든 HTML은 `/ws/` 주소로만 연다. 화면 안에서는 iframe, 새 탭 링크로는 페이지 전체로 열리며 둘 다 `/ws/` 응답의 CSP가 적용된다([SECURITY.md](SECURITY.md)).
 
 ## 고친 뒤 확인
 

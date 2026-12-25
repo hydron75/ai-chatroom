@@ -40,7 +40,7 @@ Gemini(`docs/GEMINI.md`)처럼 나머지 세 멤버도 CLI 대신 각 회사 API
 - max_tokens는 16,000(스트리밍 없이 한 번에 받는 상한).
 - Grok은 API 모드에서 사진을 inline으로 받으므로 `seePhotos` 없이도 사진을 본다(CLI의 read_file 위험이 없다). 그림 참고 시트도 data URL로 보내므로 `imageEdit` 설정과 무관하다. CLI 모드에서는 두 설정을 계속 꺼 둔다.
 - ChatGPT `imageModel`이 CLI 때 값(`gpt-6-luna`처럼 이름에 image가 없는 모델)이면 API 모드에서는 `gpt-image-2.6-flare`를 쓴다.
-- 사진 설명(못 보는 멤버용)은 Claude가 API 모드면 Claude API, 아니면 ChatGPT API, 둘 다 아니면 예전 CLI 순서.
+- 사진 설명(못 보는 멤버용)은 Claude가 API 모드면 Claude API, 아니면 ChatGPT API, 둘 다 아니면 예전 CLI 순서. 앞의 것이 실패하면 다음으로 넘어간다(의도한 동작): Claude API → ChatGPT API → Claude CLI → Codex CLI. API는 그 멤버가 API 모드일 때만, CLI는 API 모드가 아닐 때만 쓴다. 그래서 Claude가 실패하면 사진이 OpenAI로도 가고 그쪽 비용이나 사용량이 든다.
 - 로그: `data/logs/<id>.log` 턴 줄에 `tokens in= cached= out= think= tool=`. xAI는 호출 비용을 알려 주므로 `cost=$` 도 붙는다.
 
 ## 지난 대화 검색과 PDF (`[fork]`)

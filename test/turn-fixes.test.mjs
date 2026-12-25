@@ -356,3 +356,15 @@ test('R07: long prose is not cut inside an address or a number', () => {
   const ended = 'a'.repeat(1998) + '. ' + 'b'.repeat(300);
   assert.equal(parseAction(ended).messages[0], 'a'.repeat(1998) + '.');
 });
+
+test('R11: a fallback that adds boost to a lookup or a note is handled, not rejected', async (t) => {
+  const { a, store, run, router, calls, chat } = turnRoom(t);
+  router.arm(a.id);
+  await run(null, { boost: 'again', open: 'keep.md' }, { messages: ['done'] });
+  assert.match(calls[2].turn, /keep\.md/);
+  assert.deepEqual([a.lastError, chat()], ['', ['done']]);
+  router.arm(a.id);
+  await run(null, { boost: 'again', note_add: 'remember this' });
+  assert.equal(a.lastError, '');
+  assert.match(fs.readFileSync(path.join(store.notesDir, `${a.id}.md`), 'utf8'), /remember this/);
+});

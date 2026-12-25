@@ -56,7 +56,7 @@ function noticeRoom(t, failFirst = false) {
       agents: { gemini: { model: 'test' } }, speed: 'normal', maxInFlight: 1, historyForPrompt: 20,
       boost: { mode: 'off' }, dev: { enabled: true }, spark: { enabled: false },
     },
-    store, AI_IDS: ['gemini'], avail: { gemini: true }, world: { summary: () => '' }, reminders: { list: [] },
+    store, AI_IDS: ['gemini'], avail: { gemini: true }, world: { summary: () => '', begin: noop, commit: noop }, reminders: { list: [] },
     Router, DEV, MEMBERS, mentions, atMentions, displayName, canGenerateImage, devChainState, devBridge: { notify: noop },
     buildBrief, buildTurn, parseAction, pick, getLang,
     Date: class extends Date { static now() { return now; } },
@@ -87,6 +87,7 @@ for (const [kind, by, from] of [['error', 'gemini', 'user'], ['dev', DEV.id, DEV
     assert.equal(turns.length, 1);
     assert.match(turns[0], /notice-only/);
     assert.match(turns[0], /chat-message/);
+    assert.deepEqual([a.lastError, a.fails], ['', 0]); // [fork] N09: the turn itself went through
   });
 }
 

@@ -50,4 +50,4 @@
 
 - 위 경계를 약하게 하는 변경은 방장 승인 없이 하지 않는다.
 - 새 입력이나 새 도구를 더하면 표와 경계를 같이 고치고 테스트를 붙인다.
-- `node scripts/run-tests.mjs`와 `node scripts/smoke.mjs`를 통과해야 한다. 스모크는 3·4·6번의 거절 동작을 실제 서버로 확인한다.
+- `node scripts/run-tests.mjs`와 `node scripts/smoke.mjs`를 통과해야 한다. 스모크가 실제 서버로 확인하는 것은 3번의 CSP 헤더, 4번의 외부 Host 421과 외부 Origin 403, 6번의 토큰 없는 요청 거절이다. JSON이 아닌 POST 거절, 브릿지의 Origin 거절, 브라우저에서 실제로 격리되는지는 확인하지 않는다.

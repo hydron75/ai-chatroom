@@ -7,15 +7,27 @@ import path from 'node:path';
 import { Adapters } from '../lib/agents.mjs';
 import { UsageMonitor } from '../lib/usage.mjs';
 
+// [fork] N51: the developer's own GROK_* settings must neither decide the result nor reach the log file.
+function clearGrokEnv(t) {
+  const saved = Object.entries(process.env).filter(([k]) => k.startsWith('GROK_'));
+  for (const [k] of saved) delete process.env[k];
+  t.after(() => {
+    for (const k of Object.keys(process.env)) if (k.startsWith('GROK_')) delete process.env[k];
+    Object.assign(process.env, Object.fromEntries(saved));
+  });
+}
+
 // The stand-in is a shebang script, which Windows can't spawn directly.
 test('Grok CLI: chat, photo and image calls leave out Claude and Cursor files', { skip: process.platform === 'win32' }, async (t) => {
+  clearGrokEnv(t);
+  process.env.GROK_UNRELATED = 'must-not-be-logged';
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-env-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const log = path.join(root, 'calls.jsonl');
   const bin = path.join(root, 'grok.cjs');
   fs.writeFileSync(bin, `#!${process.execPath}
 const fs = require('node:fs');
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('GROK_')));
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^GROK_(CLAUDE_|CURSOR_|WEB_FETCH$)/.test(k)));
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), env, path: !!process.env.PATH }) + '\\n');
 if (process.argv.includes('image_gen')) fs.writeFileSync('out.png', 'x');
 console.log('ok');
@@ -29,6 +41,7 @@ console.log('ok');
   assert.equal((await a.chat('grok', 'brief', 'turn', { images: [photo] })).ok, true);
   assert.equal((await a.image('grok', 'a cat')).ok, true);
 
+  assert.ok(!fs.readFileSync(log, 'utf8').includes('must-not-be-logged'));
   const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.equal(calls.length, 3);
   for (const c of calls) {
@@ -59,9 +72,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
 });
 `, { mode: 0o755 });
-  const saved = process.env[names[0]];
+  clearGrokEnv(t);
   process.env[names[0]] = 'true';
-  t.after(() => { if (saved === undefined) delete process.env[names[0]]; else process.env[names[0]] = saved; });
   assert.equal((await new UsageMonitor(root, { grok: bin }).grok()).windows[0].usedPct, 10);
   assert.deepEqual(JSON.parse(fs.readFileSync(log, 'utf8')), Array(11).fill(true));
 });

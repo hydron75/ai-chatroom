@@ -40,7 +40,8 @@ child.stderr.on('data', (d) => { log += d; });
 const request = (method, url, { headers = {}, body } = {}) => new Promise((resolve, reject) => {
   const req = http.request({ host: '127.0.0.1', port, path: url, method, headers, timeout: 5000 }, (res) => {
     let text = '';
-    res.setEncoding('utf8').on('data', (d) => { text += d; }).on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
+    res.setEncoding('utf8').on('data', (d) => { text += d; }).on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }))
+      .on('error', reject).on('close', () => reject(new Error('response cut off'))); // no effect after 'end'
   });
   req.on('timeout', () => req.destroy(new Error('timeout'))).on('error', reject);
   req.end(body);
@@ -72,6 +73,7 @@ async function main() {
     if (s.members.length !== 4 || s.members.some((m) => m.available)) return 'a member is available';
     if (s.room.running) return 'the room is running';
   });
+  if (failed) return; // the checks below post messages, which only an offline room may receive
   for (const p of ['/', '/world.html', '/app.js', '/i18n.js', '/style.css', '/api/world', '/api/history']) {
     await check(`GET ${p}`, async () => { const r = await request('GET', p); if (r.status !== 200 || !r.text) return `status ${r.status}`; });
   }

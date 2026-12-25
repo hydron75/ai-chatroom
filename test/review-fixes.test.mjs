@@ -387,6 +387,8 @@ import { when } from '../lib/prompt.mjs';
 import { Reminders } from '../lib/reminders.mjs';
 import * as taggedApi from '../lib/gemini-api.mjs';
 
+// [fork] K108: real 2x2 PNG without importing the Gemini suite's global offline mocks.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGMM6DnBwMDAxMDAwMDAAAATYgGoi/w1rQAAAABJRU5ErkJggg==', 'base64');
 const { geminiChat, geminiImage, withApiTag, currentApiTag } = taggedApi;
 const memberStart = server.indexOf("if (p === '/api/member')");
 const memberRoute = server.slice(memberStart, server.indexOf('return sendJson(res, 404', memberStart));
@@ -551,9 +553,7 @@ test('K006: kicking a member aborts its image API and discards a late success af
   await run(reply({ action: 'pass' }));
   cancel('rejoin');
   const before = store.lastId;
-  // [fork] K108: real 2x2 PNG without importing the Gemini suite's global offline mocks.
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGMM6DnBwMDAxMDAwMDAAAATYgGoi/w1rQAAAABJRU5ErkJggg==', 'base64');
-  response.resolve(Response.json({ data: [{ b64_json: png.toString('base64') }] }));
+  response.resolve(Response.json({ data: [{ b64_json: PNG.toString('base64') }] }));
   await flushTurn();
   assert.deepEqual([signal.aborted, store.lastId, store.listFiles().length, a.imageBusy], [true, before, 0, false]);
 });
@@ -599,11 +599,11 @@ test('K006: a cancelled image response cannot write the generator output', async
   const pending = withApiTag('gemini', () => geminiImage({ key: 'offline', prompt: 'draw', outDir }));
   await flushTurn();
   abortApi('gemini');
-  const data = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]).toString('base64');
+  const data = PNG.toString('base64'); // [fork] N46: a valid picture, so only the cancellation can stop it
   body.resolve(JSON.stringify({ steps: [{ type: 'model_output', content: [{ type: 'image', data }] }] }));
   const result = await pending;
   assert.deepEqual(fs.readdirSync(outDir), []);
-  assert.equal(result.ok, false);
+  assert.deepEqual([result.ok, result.detail], [false, 'cancelled']);
 });
 
 test('K006: kicking a member stops only its image CLI', async (t) => {
