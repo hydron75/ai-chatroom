@@ -130,7 +130,7 @@ The common ones. All defaults are in `DEFAULT_CFG` at the top of `server.mjs`.
 | `historyForPrompt` | 40 | Recent messages shown to a member per turn. Cut by 8 at a time if the prompt gets too long |
 | `turnTimeoutSec` | 150 | Time limit per model call in seconds. Boost mode uses `boost.timeoutSec` (360 seconds). A turn can take longer if follow-up lookups require more model calls. <!-- [fork] K016 --> |
 | `usagePollSec` / `usagePollIdleSec` | 120 / 600 | Usage check interval (seconds) while the room is on / off. Skipped while the room is off and no browser is watching |
-| `burgerClockDb` | macOS default location | AI Burger Clock DB read (read-only) for the usage card when Gemini runs on Vertex. Empty = `~/Library/Application Support/AIBurgerClock/burgerclock.db` |
+| `burgerClockDb` | macOS default location | AI Burger Clock DB path (read-only) for the usage cards. Used when Gemini runs on Vertex, and when Claude or ChatGPT is on `auth: "api"`. Empty = `~/Library/Application Support/AIBurgerClock/burgerclock.db` |
 | `bins` | `{}` | CLI locations, if they aren't found: `{"claude": "...", "codex": "...", "grok": "...", "agy": "..."}` |
 | `agents.<id>.model` / `effort` | below | Everyday model |
 | `agents.<id>.boost` | below | `model` / `effort` used in Boost mode (`null` = no Boost mode) |

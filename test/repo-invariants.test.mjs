@@ -158,5 +158,8 @@ test('README settings tables (ko, en, ja) list every DEFAULT_CFG key and cfg.bur
     }
     const missing = keys.filter((k) => !documented.has(k));
     assert.deepEqual(missing, [], `${rel} settings table is missing: ${missing.join(', ')}`);
+    // Claude and ChatGPT on auth "api" read the same DB, not only Gemini on Vertex.
+    const row = read(rel).split('\n').find((line) => line.startsWith('| `burgerClockDb`'));
+    for (const who of ['Claude', 'ChatGPT']) assert.ok(row.includes(who), `${rel} burgerClockDb row does not mention ${who}`);
   }
 });
