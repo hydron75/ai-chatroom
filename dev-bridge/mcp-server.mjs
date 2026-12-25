@@ -22,6 +22,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { setLang, pick, DEV_REQUEST_FILE } from '../lib/i18n.mjs';
+import { scrubSecret } from '../lib/gemini-api.mjs'; // [fork]
 
 const ROOM_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CONFIG_FILE = process.env.CHATROOM_CONFIG ? path.resolve(process.env.CHATROOM_CONFIG) : path.join(ROOM_DIR, 'config.json');
@@ -157,10 +158,10 @@ async function api(method, p, { query, body, timeoutMs = 20000 } = {}) {
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
-    throw new Error(S.noServer(BASE, e.name === 'TimeoutError' ? S.timeout : e.message));
+    throw new Error(S.noServer(BASE, e.name === 'TimeoutError' ? S.timeout : scrubSecret(e.message, token.trim()))); // [fork] fetch quotes a header it refuses
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw new Error(scrubSecret(data.error || `HTTP ${res.status}`, token.trim())); // [fork]
   return data;
 }
 
