@@ -131,7 +131,7 @@ curl -fsSL https://antigravity.google/cli/install.sh | bash    # Antigravity CLI
 | `historyForPrompt` | 40 | 1ターンでメンバーに見せる最近の会話の数。プロンプトが長すぎると8件ずつ減らします |
 | `turnTimeoutSec` | 150 | モデル呼び出し1回あたりの制限時間(秒)。本気モードでは `boost.timeoutSec`(360秒)を使います。追加の検索や参照でモデルを再度呼び出すと、1ターンにかかる時間はこれより長くなることがあります。 <!-- [fork] K016 --> |
 | `usagePollSec` / `usagePollIdleSec` | 120 / 600 | 使用量の確認間隔(秒):ルームがオンのとき / オフのとき。オフで見ている画面もなければ確認しません |
-| `burgerClockDb` | macOSの既定の場所 | GeminiがVertexモードのとき使用量欄が読むAI Burger Clock DBのパス(読み取り専用)。空なら `~/Library/Application Support/AIBurgerClock/burgerclock.db` |
+| `burgerClockDb` | macOSの既定の場所 | 使用量欄が読むAI Burger Clock DBのパス(読み取り専用)。GeminiがVertexモードのとき、またはClaude・ChatGPTが `auth: "api"` のときに使います。空なら `~/Library/Application Support/AIBurgerClock/burgerclock.db` |
 | `bins` | `{}` | CLIの場所を直接指定: `{"claude": "...", "codex": "...", "grok": "...", "agy": "..."}` |
 | `agents.<id>.model` / `effort` | 下を参照 | 普段のモデル |
 | `agents.<id>.boost` | 下を参照 | 本気モードで上書きする `model`・`effort`(`null` なら本気モードなし) |
