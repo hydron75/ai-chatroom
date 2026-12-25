@@ -5,8 +5,8 @@ import path from 'node:path';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { json, assertNoBlockedCalls } from '../test-support/gemini-offline-guard.mjs';
-import { tempRoot } from '../test-support/gemini-fixtures.mjs';
-const { geminiChat, vertexToken } = await import('../lib/gemini-api.mjs');
+import { abortOnSignal, tempRoot } from '../test-support/gemini-fixtures.mjs'; // [fork]
+const { geminiChat, vertexToken, abortApi, withApiTag, formatUsageLog } = await import('../lib/gemini-api.mjs'); // [fork]
 afterEach(assertNoBlockedCalls);
 
 const TOKEN = 'FAKE_VERTEX_TOKEN_FOR_REGRESSION_ONLY';
@@ -46,6 +46,63 @@ test('vertex chat: error detail never contains the token', async (t) => {
   assert.equal(r.ok, false);
   assert.match(r.detail, /HTTP 403 PERMISSION_DENIED/);
   assert.equal(r.detail.includes(TOKEN), false);
+});
+
+// [fork] The token and fetch share the same timeout and cancellation scope.
+for (const action of ['timeout', 'cancel']) {
+  test(`vertex chat: ${action} ends a pending token wait before it settles`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    const calls = mockFetch(t, json({}));
+    const token = Promise.withResolvers();
+    const pending = withApiTag('gemini', () => geminiChat({ key: 'unused', model: 'm', prompt: 'P',
+      vertex: { ...vertex, getToken: () => token.promise }, timeoutMs: 2000 }));
+    const cancel = action === 'cancel';
+    t.mock.timers.tick(cancel ? 500 : 2000);
+    if (cancel) abortApi('gemini');
+    const r = await Promise.race([pending, new Promise((resolve) => setImmediate(resolve))]);
+    if (cancel) token.reject(new Error('late token error'));
+    else token.resolve(TOKEN);
+    await new Promise(setImmediate);
+    assert.equal(calls.length, 0);
+    assert.ok(r, 'still waiting for the token');
+    assert.equal(r.ok, false);
+    assert.equal(r.ms, cancel ? 500 : 2000);
+    assert.equal(r.detail, cancel ? 'cancelled' : 'timeout after 2s');
+    assert.equal(cancel ? r.cancelled : r.timedOut, true);
+  });
+}
+
+test('vertex chat: fetch gets only the time left and reports the full timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const fetch = t.mock.method(globalThis, 'fetch', abortOnSignal);
+  const token = Promise.withResolvers();
+  const pending = geminiChat({ model: 'm', prompt: 'P', timeoutMs: 3000, vertex: { ...vertex, getToken: () => token.promise } });
+  t.mock.timers.tick(2000);
+  token.resolve(TOKEN);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1000);
+  assert.equal(fetch.mock.calls[0].arguments[1].signal.aborted, true);
+  const r = await pending;
+  assert.deepEqual([r.ok, r.timedOut, r.ms, r.detail], [false, true, 3000, 'timeout after 3s']);
+});
+
+test('vertex chat: elapsed time includes a successful token wait', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  mockFetch(t, json({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }));
+  const token = Promise.withResolvers();
+  const pending = geminiChat({ vertex: { ...vertex, getToken: () => token.promise }, model: 'm', prompt: 'P' });
+  t.mock.timers.tick(700);
+  token.resolve(TOKEN);
+  const r = await pending;
+  assert.equal(r.ok, true);
+  assert.equal(r.ms, 700);
+});
+
+test('vertex chat: usage and log scrub the token from finishReason', async (t) => {
+  mockFetch(t, json({ candidates: [{ finishReason: `bad ${TOKEN}` }] }));
+  const r = await geminiChat({ vertex, model: 'm', prompt: 'P' });
+  assert.equal(r.usage.status, 'bad ***');
+  assert.equal(formatUsageLog(r.usage).includes(TOKEN), false);
 });
 
 test('vertex chat: missing token fails without calling fetch or falling back to the key', async (t) => {

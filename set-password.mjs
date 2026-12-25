@@ -7,7 +7,7 @@ import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setPassword } from './lib/external.mjs';
+import { LOGIN_BODY_LIMIT, setPassword } from './lib/external.mjs'; // [fork]
 import { setLang, pick } from './lib/i18n.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -24,6 +24,7 @@ const T = {
     first: '새 비밀번호: ',
     again: '한 번 더: ',
     empty: '비어 있어서 안 바꿨어.',
+    tooLong: '비밀번호가 너무 길어서 안 바꿨어. 조금 줄여 줘.', // [fork]
     mismatch: '두 번 입력한 게 달라서 안 바꿨어.',
     done: '바꿨어. 로그인돼 있던 기기는 다시 로그인해야 돼.',
   },
@@ -31,6 +32,7 @@ const T = {
     first: 'New password: ',
     again: 'Once more: ',
     empty: 'It was empty, so nothing changed.',
+    tooLong: 'The password was too long, so nothing changed. Try a shorter one.', // [fork]
     mismatch: "The two entries didn't match, so nothing changed.",
     done: 'Changed. Devices that were logged in have to log in again.',
   },
@@ -38,6 +40,7 @@ const T = {
     first: '新しいパスワード: ',
     again: 'もう一回: ',
     empty: '空っぽだったから変えなかったよ。',
+    tooLong: 'パスワードが長すぎたから変えなかったよ。もう少し短くしてね。', // [fork]
     mismatch: '2回の入力が違ったから変えなかったよ。',
     done: '変えたよ。ログインしてた端末はもう一回ログインが必要。',
   },
@@ -58,5 +61,9 @@ const b = await ask(t.again);
 rl.close();
 if (!a) { console.log(t.empty); process.exit(1); }
 if (a !== b) { console.log(t.mismatch); process.exit(1); }
+if (Buffer.byteLength(new URLSearchParams({ password: a }).toString()) > LOGIN_BODY_LIMIT) { // [fork]
+  console.log(t.tooLong);
+  process.exit(1);
+}
 setPassword(HOME_DIR, a);
 console.log(t.done);

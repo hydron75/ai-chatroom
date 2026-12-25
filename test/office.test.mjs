@@ -185,6 +185,20 @@ test('pictures: a crop is noticed whatever prefix its tags use', () => {
   }
 });
 
+// [fork] DrawingML and VML use local names even if the producer changes prefixes.
+test('pictures: alternate blip and imagedata prefixes keep crops and ignore lookalikes', () => {
+  const jpg = Buffer.from('ffd8ffe000104a46', 'hex');
+  const pics = (body) => officeText(doc(body, { 'word/_rels/document2.xml.rels': rel([['p', 'media/1.jpg', 'image']]), 'word/media/1.jpg': jpg }), { withPictures: true }).pics;
+  for (const tag of ['<d:blip rel:embed="p"/>', '<a:blip other:embed="p"/>', '<blip embed="p"/>', '<d:blip xmlns:embed="urn:rel" embed:embed="p"/>',
+    '<shape:imagedata id="shape" links:id="p"/>', '<v:imagedata rel:id="p"/>', '<imagedata id="p"/>']) {
+    assert.deepEqual(pics(tag).list.map((p) => p.data), [jpg], tag);
+  }
+  const cut = pics('<d:blipFill><d:blip rel:embed="p"/><d:srcRect r="2500"/></d:blipFill><shape:imagedata rel:id="p" croptop="1f"/>');
+  assert.deepEqual([cut.list.length, cut.cropped], [0, 2]);
+  const other = pics('<asvg:svgBlip r:embed="p"/><a:blipFill r:embed="p"/><d:blip rel:myembed="p"/><v:imagedata rel:otherid="p"/>');
+  assert.deepEqual([other.list.length, other.cropped, other.more], [0, 0, 0]);
+});
+
 test('pictures: at most 8 are handed over, in order, and the rest are counted', () => {
   const jpg = Buffer.from('ffd8ffe000104a46', 'hex');
   for (const [n, more] of [[8, 0], [9, 1]]) {
