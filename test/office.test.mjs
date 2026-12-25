@@ -173,3 +173,14 @@ test('pictures: a broken one does not cost the text, and a slide listed over and
   assert.equal(many.text, '[slide 1]\n하나');
   assert.ok(Date.now() - start < 3000, `${Date.now() - start} ms`);
 });
+
+// [fork] N10: the same drawing tags under another prefix, or none, are still a crop.
+test('pictures: a crop is noticed whatever prefix its tags use', () => {
+  const jpg = Buffer.from('ffd8ffe000104a46', 'hex');
+  const pics = (body) => officeText(doc(body, { 'word/_rels/document2.xml.rels': rel([['p', 'media/1.jpg', 'image']]), 'word/media/1.jpg': jpg }), { withPictures: true }).pics;
+  for (const [fill, crop] of [['pic:blipFill', 'a:srcRect'], ['pic:blipFill', 'srcRect'], ['pic:blipFill', 'd:srcRect'], ['x:blipFill', 'a:srcRect'], ['blipFill', 'srcRect']]) {
+    const cut = pics(`<${fill}><a:blip r:embed="p"/><${crop} l="25000"/></${fill}>`);
+    assert.deepEqual([cut.list.length, cut.cropped], [0, 1], `${fill} ${crop}`);
+    assert.equal(pics(`<${fill}><a:blip r:embed="p"/><${crop} l="0"/></${fill}>`).list.length, 1);
+  }
+});

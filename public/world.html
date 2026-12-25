@@ -901,7 +901,7 @@ async function load() {
     const st = await fetch('/api/state').then((r) => r.json()).catch(() => null);
     if (loading !== current) return;
     USER_NAME = st?.room?.userName || USER_NAME;
-    for (const m of (st?.messages || []).slice(-6)) addChat(m);
+    for (const m of (st?.messages || []).slice(-7)) addChat(m); // [fork] as many as addChat keeps
     ok = true;
   } catch (e) {
     if (loading === current) throw e;

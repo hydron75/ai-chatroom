@@ -304,3 +304,31 @@ test('K108: Vertex refuses a signature-only PNG or a missing required chunk with
   }
   assert.deepEqual(fs.readdirSync(outDir), ['data']);
 });
+
+test('N28: a metadata write cut off halfway keeps every author after a restart', (t) => {
+  const s = new Store(home(t));
+  s.applyFileOp({ op: 'write', path: 'a.md', content: 'one' }, 'gpt');
+  t.mock.method(console, 'warn', () => {});
+  const write = fs.writeFileSync;
+  const cut = t.mock.method(fs, 'writeFileSync', (file, data, ...rest) => {
+    if (!String(file).includes('workspace-meta')) return write(file, data, ...rest);
+    write(file, String(data).slice(0, 10));
+    throw new Error('disk full');
+  });
+  assert.equal(s.applyFileOp({ op: 'write', path: 'b.md', content: 'two' }, 'claude').op, 'create');
+  cut.mock.restore();
+  assert.equal(new Store(s.root).listFiles().find((f) => f.path === 'a.md').by, 'gpt');
+  s.touchMeta('b.md', 'claude', true);
+  assert.equal(new Store(s.root).listFiles().find((f) => f.path === 'b.md').by, 'claude');
+});
+
+test('N41: a full workspace refuses new files by write or append and still changes existing ones', (t) => {
+  const s = new Store(home(t));
+  for (let i = 0; i < 300; i++) fs.writeFileSync(s.abs(`${i}.md`), 'old');
+  for (const op of ['write', 'append']) assert.throws(() => s.applyFileOp({ op, path: 'new.md', content: 'x' }, 'gpt'));
+  assert.equal(s.listFiles().length, 300);
+  s.applyFileOp({ op: 'append', path: '0.md', content: 'more' }, 'gpt');
+  s.applyFileOp({ op: 'edit', path: '1.md', find: 'old', replace: 'new' }, 'gpt');
+  s.applyFileOp({ op: 'write', path: '2.md', content: 'new' }, 'gpt');
+  assert.deepEqual([0, 1, 2].map((i) => s.readFile(`${i}.md`).text), ['old\nmore', 'new', 'new']);
+});

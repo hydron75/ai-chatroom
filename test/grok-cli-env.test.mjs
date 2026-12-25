@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Adapters } from '../lib/agents.mjs';
+import { UsageMonitor } from '../lib/usage.mjs';
 
 // The stand-in is a shebang script, which Windows can't spawn directly.
 test('Grok CLI: chat, photo and image calls leave out Claude and Cursor files', { skip: process.platform === 'win32' }, async (t) => {
@@ -43,4 +44,24 @@ console.log('ok');
   assert.ok(photoTurn.args.includes('--disable-web-search'));
   assert.ok(image.args.includes('--disable-web-search'));
   assert.ok(chat.args[chat.args.indexOf('--disallowed-tools') + 1].split(',').includes('run_terminal_command'));
+});
+
+test('N39: the Grok usage check leaves out Claude and Cursor files too', { skip: process.platform === 'win32' }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-usage-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const log = path.join(root, 'env.json'), bin = path.join(root, 'grok.cjs');
+  const names = ['CLAUDE', 'CURSOR'].flatMap((v) => ['AGENTS', 'RULES', 'SKILLS', 'HOOKS', 'MCPS'].map((k) => `GROK_${v}_${k}_ENABLED`));
+  fs.writeFileSync(bin, `#!${process.execPath}
+require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(${JSON.stringify(names)}.map((k) => process.env[k] === 'false').concat(!!process.env.PATH)));
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  const result = method === '_x.ai/billing' ? { config: { creditUsagePercent: 10 } } : {};
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+});
+`, { mode: 0o755 });
+  const saved = process.env[names[0]];
+  process.env[names[0]] = 'true';
+  t.after(() => { if (saved === undefined) delete process.env[names[0]]; else process.env[names[0]] = saved; });
+  assert.equal((await new UsageMonitor(root, { grok: bin }).grok()).windows[0].usedPct, 10);
+  assert.deepEqual(JSON.parse(fs.readFileSync(log, 'utf8')), Array(11).fill(true));
 });

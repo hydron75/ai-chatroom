@@ -245,3 +245,114 @@ test('a turn posts all fenced prose and still caps each JSON message at 2000 cha
   assert.equal(a.lastError, '');
   assert.equal(chat().at(-1), text.slice(0, 2000));
 });
+
+// [fork] R01: a blank lookup field is not a lookup, in the first reply or in the final one.
+const blanks = [{ open: '   ' }, { open: {} }, { history_search: [] }, { history_search: ['', ' '] }, { fetch: ' \n' },
+  { world_look: ' ' }, { world_shot: [] }, { boost: '  ' }, { deep: [] }, { fetch: { url: ' ' } }, { history_search: { q: '' } }];
+for (const blank of blanks) {
+  test(`${JSON.stringify(blank)} neither starts a lookup nor cancels the file work beside it`, async (t) => {
+    const { store, a, run, chat } = turnRoom(t);
+    const write = (path) => ({ messages: [path], files: [{ op: 'write', path, content: 'new' }], ...blank });
+    await run(write('first.md'));
+    await run(open, write('final.md'));
+    assert.equal(a.lastError, '');
+    assert.deepEqual(chat(), ['first.md', 'final.md']);
+    assert.deepEqual(['first.md', 'final.md'].map((f) => fs.existsSync(store.abs(f))), [true, true]);
+  });
+}
+
+test('world_look and world_shot without options are still lookups that hold back other work', async (t) => {
+  for (const look of [{ world_look: {} }, { world_look: true }, { world_shot: {} }, { world_shot: true }]) {
+    const { store, run, logs } = turnRoom(t);
+    await run(open, { ...look, files });
+    assert.ok(fs.existsSync(store.abs('keep.md')));
+    assert.equal(logs.filter((s) => s.includes('pending lookup')).length, 1);
+  }
+  const { calls, run } = turnRoom(t);
+  await run({ world_look: {} }, { messages: ['done'] });
+  assert.match(calls[1].turn, /map/);
+});
+
+test('R01: a blank entry before the real one does not hide it', async (t) => {
+  const { a, run, calls, chat } = turnRoom(t);
+  await run({ fetch: [' ', 'target.example'] }, { messages: ['done'] });
+  assert.match(calls[1].turn, /target\.example/);
+  assert.deepEqual([a.lastError, chat()], ['', ['done']]);
+});
+
+test('R03: a pass with a blank boost ends the turn after the fallback', async (t) => {
+  const { a, run, router, store } = turnRoom(t);
+  router.arm(a.id);
+  await run(null, { action: 'pass', boost: '   ' });
+  assert.equal(a.lastError, '');
+  assert.equal(store.state.turnRetries[a.id], null);
+});
+
+// [fork] R02: the retry cannot boost either while the cooldown runs.
+for (const lang of ['ko', 'en', 'ja']) {
+  test(`R02: a ${lang} retry during the boost cooldown is not offered boost and keeps its error and budget`, async (t) => {
+    const previous = getLang();
+    t.after(() => setLang(previous));
+    setLang(lang);
+    const { a, run, router, store, calls, request, chat } = turnRoom(t);
+    a.lastSelfBoostAt = 1700000000000;
+    router.arm(a.id);
+    await run(null, { boost: 'inspect' });
+    for (let n = 2; n <= 3; n++) {
+      await run({ boost: 'inspect' });
+      assert.ok(!calls.at(-1).brief.includes('"boost"'));
+      assert.ok(a.lastError);
+      assert.equal(store.state.turnRetries[a.id].counts[request.id], n);
+    }
+    await run({ messages: ['done'], boost: 'inspect' });
+    assert.deepEqual(chat(), ['done']);
+    assert.equal(a.lastError, '');
+    assert.equal(store.state.turnRetries[a.id], null);
+  });
+}
+
+test('R02: a retry may still boost itself once the cooldown is over', async (t) => {
+  const { a, run, calls, chat } = turnRoom(t);
+  await run(null);
+  await run({ boost: 'inspect' }, { messages: ['done'] });
+  assert.ok(calls[1].brief.includes('"boost"'));
+  assert.equal(calls[2].boost, true);
+  assert.deepEqual(chat(), ['done']);
+});
+
+test('R06: a boost-only answer to a delivered PDF is not reported as an unreadable PDF', async (t) => {
+  const { a, store, run, router, calls } = turnRoom(t);
+  fs.writeFileSync(store.abs('doc.pdf'), 'mock');
+  router.arm(a.id);
+  await run({ open: 'doc.pdf' }, null, { boost: 'again' });
+  assert.deepEqual(calls.map((c) => c.images.length), [0, 1, 1]);
+  assert.ok(a.lastError);
+  assert.equal(a.fails, 1);
+});
+
+// [fork] N08: a pass does not talk, not even as a lead-in.
+test('N08: a pass that asks for boost posts nothing before or after a lookup, and a normal lead-in still posts once', async (t) => {
+  const quiet = { action: 'pass', boost: 'inspect', messages: ['hidden'] };
+  for (const [replies, want] of [
+    [[{ action: 'pass', show: ' ', messages: ['hidden'] }], []],
+    [[{ ...quiet, show: {} }, { messages: ['done'] }], ['done']],
+    [[quiet, { messages: ['done'] }], ['done']],
+    [[open, quiet, { messages: ['done'] }], ['done']],
+    [[open, { ...quiet, action: 'say', messages: ['  ', 'wait', 'saved'] }, null, null], ['wait', 'saved']],
+  ]) {
+    const { run, chat } = turnRoom(t);
+    await run(...replies);
+    assert.deepEqual(chat(), want);
+  }
+});
+
+test('R07: long prose is not cut inside an address or a number', () => {
+  for (const word of ['https://example.org/guide?a=1', '3.14159']) {
+    const text = `참고 ${word} ` + '설명 '.repeat(680);
+    const { messages } = parseAction(text);
+    assert.ok(messages[0].startsWith(`참고 ${word} 설명`), messages[0].slice(0, 60));
+    assert.equal(messages.join('').replace(/\s/g, ''), text.replace(/\s/g, ''));
+  }
+  const ended = 'a'.repeat(1998) + '. ' + 'b'.repeat(300);
+  assert.equal(parseAction(ended).messages[0], 'a'.repeat(1998) + '.');
+});
