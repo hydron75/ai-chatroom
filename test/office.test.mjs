@@ -178,9 +178,21 @@ test('pictures: a broken one does not cost the text, and a slide listed over and
 test('pictures: a crop is noticed whatever prefix its tags use', () => {
   const jpg = Buffer.from('ffd8ffe000104a46', 'hex');
   const pics = (body) => officeText(doc(body, { 'word/_rels/document2.xml.rels': rel([['p', 'media/1.jpg', 'image']]), 'word/media/1.jpg': jpg }), { withPictures: true }).pics;
-  for (const [fill, crop] of [['pic:blipFill', 'a:srcRect'], ['pic:blipFill', 'srcRect'], ['pic:blipFill', 'd:srcRect'], ['x:blipFill', 'a:srcRect'], ['blipFill', 'srcRect']]) {
+  for (const [fill, crop] of [['pic:blipFill', 'a:srcRect'], ['pic:blipFill', 'srcRect'], ['pic:blipFill', 'd:srcRect'], ['x:blipFill', 'a:srcRect'], ['img:blipFill', 'a:srcRect'], ['blipFill', 'srcRect']]) {
     const cut = pics(`<${fill}><a:blip r:embed="p"/><${crop} l="25000"/></${fill}>`);
     assert.deepEqual([cut.list.length, cut.cropped], [0, 1], `${fill} ${crop}`);
     assert.equal(pics(`<${fill}><a:blip r:embed="p"/><${crop} l="0"/></${fill}>`).list.length, 1);
+  }
+});
+
+test('pictures: at most 8 are handed over, in order, and the rest are counted', () => {
+  const jpg = Buffer.from('ffd8ffe000104a46', 'hex');
+  for (const [n, more] of [[8, 0], [9, 1]]) {
+    const ids = Array.from({ length: n }, (_, i) => i + 1);
+    const { pics } = officeText(doc(ids.map((i) => `<a:blip r:embed="p${i}"/>`).join(''), {
+      'word/_rels/document2.xml.rels': rel(ids.map((i) => [`p${i}`, `media/${i}.jpg`, 'image'])),
+      ...Object.fromEntries(ids.map((i) => [`word/media/${i}.jpg`, Buffer.concat([jpg, Buffer.from([i])])])),
+    }), { withPictures: true });
+    assert.deepEqual([pics.list.map((p) => p.data.at(-1)), pics.more], [ids.slice(0, 8), more]);
   }
 });

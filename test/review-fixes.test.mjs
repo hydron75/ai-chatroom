@@ -432,7 +432,7 @@ function cancellationRoom(t, id = 'gemini') {
       if (mode === 'restart') api.startRoom();
     }
   };
-  return { ctx, store, world, a, run, cancel };
+  return { ctx, store, world, a, run, cancel, runTurn: api.runTurn, member: api.member };
 }
 
 for (const mode of ['stop', 'restart', 'rejoin']) {
@@ -963,4 +963,85 @@ test('N41: a full workspace refuses drawings and world shots before and after th
   await run(reply({ image: 'draw' }));
   await flushTurn();
   assert.ok(store.lastMessage().attach?.path);
+});
+
+test('a world shot asked for with every option off is still taken and holds back other work', async (t) => {
+  const { ctx, store, run } = cancellationRoom(t);
+  let shots = 0;
+  ctx.shootWorld = async () => { shots++; return Buffer.from('png'); };
+  fs.writeFileSync(store.abs('keep.md'), 'keep');
+  await run(reply({ world_shot: { night: false }, files: [{ op: 'delete', path: 'keep.md' }] }));
+  assert.deepEqual([shots, fs.existsSync(store.abs('keep.md'))], [1, true]);
+});
+
+test('a fallback that only cancels a reminder is handled, not rejected as boost-only', async (t) => {
+  const { ctx, store, a, run } = cancellationRoom(t);
+  const at = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10) + 'T12:00';
+  const { id } = ctx.reminders.add('gemini', { at, text: 'later' });
+  ctx.cfg.userName = 'Host';
+  store.addMessage({ from: 'user', text: '@Gemini think hard' });
+  await run(failed, reply({ boost: 'again', schedule_cancel: id }));
+  assert.deepEqual([ctx.reminders.list.length, a.lastError, a.calls], [0, '', 2]);
+});
+
+test('a workspace already past the file limit does not pay for another drawing', async (t) => {
+  const { ctx, store, a, run } = cancellationRoom(t);
+  let drawn = 0;
+  ctx.adapters.image = async () => { drawn++; return failed; };
+  for (let i = 0; i < 301; i++) fs.writeFileSync(store.abs(`${i}.md`), '');
+  await run(reply({ image: 'draw' }));
+  await flushTurn();
+  assert.deepEqual([drawn, a.imageBusy, store.lastMessage().kind], [0, false, 'error']);
+});
+
+test('a member still waiting for its answer is not called again for the same message', async (t) => {
+  let answer;
+  const { a, start, advance, store } = turnRoom(t, () => new Promise((r) => { answer = r; }));
+  const request = await start();
+  for (let i = 0; i < 5; i++) await advance(3000);
+  assert.deepEqual([a.calls, a.busy, a.wakeAt], [1, true, null]);
+  answer({ ok: true, text: 'answer' });
+  await flushTurn();
+  assert.deepEqual(store.after(request.id).map((m) => m.text), ['answer']);
+});
+
+test('removing a member aborts the chat request it is waiting for', { timeout: 5000 }, async (t) => {
+  const { a, runTurn, member } = cancellationRoom(t, 'gpt');
+  let signal;
+  t.mock.method(globalThis, 'fetch', (url, init) => new Promise((_, reject) => {
+    signal = init.signal;
+    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+  }));
+  a.reason = 'urgent';
+  const pending = runTurn(a);
+  await flushTurn();
+  assert.equal(signal.aborted, false);
+  member({ id: 'gpt', enabled: false });
+  assert.equal(signal.aborted, true);
+  await pending;
+});
+
+test('a sticker is saved under stickers/ only, never over another picture', async (t) => {
+  const { store, run } = cancellationRoom(t);
+  fs.mkdirSync(store.abs('images'), { recursive: true });
+  fs.writeFileSync(store.abs('images/source.png'), 'source');
+  fs.writeFileSync(store.abs('images/owner.png'), 'owner');
+  store.touchMeta('images/owner.png', 'user', true);
+  await run(reply({ sticker_save: { from: 'images/source.png', to: 'images/owner.png' } }));
+  assert.equal(fs.readFileSync(store.abs('images/owner.png'), 'utf8'), 'owner');
+  assert.equal(store.meta['images/owner.png'].by, 'user');
+  await run(reply({ sticker_save: { from: 'images/source.png', to: 'stickers/new.png' } }));
+  assert.equal(fs.readFileSync(store.abs('stickers/new.png'), 'utf8'), 'source');
+});
+
+test('a lost message leaves a gap in the IDs, not the end of the history', (t) => {
+  const dir = storageHome(t);
+  const store = new Store(dir);
+  for (const text of ['one', 'two', 'three', 'four']) store.addMessage({ from: 'user', text });
+  const lines = fs.readFileSync(store.msgFile, 'utf8').split('\n');
+  fs.writeFileSync(store.msgFile, lines.filter((l) => !l.includes('"two"')).join('\n'));
+  const loaded = new Store(dir);
+  assert.deepEqual([loaded.after(1).map((m) => m.id), loaded.lastId], [[3, 4], 4]);
+  assert.equal(loaded.addMessage({ from: 'user', text: 'five' }).id, 5);
+  assert.deepEqual(new Store(dir).messages.map((m) => m.id), [1, 3, 4, 5]);
 });

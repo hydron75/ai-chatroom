@@ -776,3 +776,41 @@ test('N38: /boost is armed and announced only after its attachment is accepted',
   const alone = send({ text: '/boost @Gemini' });
   assert.deepEqual([alone.armed, alone.posts], [['gemini'], ['armed Gemini']]);
 });
+
+// [fork] /boost on the real send route: who is armed, whether the room wakes up, what is posted.
+function sendBoost(body, state = { running: true }) {
+  const armed = [];
+  let started = 0;
+  const { status, writes } = sendToRoom(body, { MEMBERS, name: (id) => MEMBERS[id].name, boostMode: () => 'auto', hasBoost: () => true,
+    router: { arm: (id) => armed.push(id) }, tx: () => ({ boostArmed: (who) => `armed ${who}`, sep: ', ' }),
+    saveUpload: () => 'images/p.png', saveDoc: () => 'files/d.pdf', room: { ...state }, startRoom: () => { started++; } });
+  assert.equal(status, 200);
+  return { armed, started, posts: writes };
+}
+
+test('/boost does not turn on a room the owner stopped, and wakes a sleeping one', () => {
+  const stopped = sendBoost({ text: '/boost @Gemini hello' }, { running: false, sleeping: false });
+  assert.deepEqual([stopped.armed, stopped.started], [['gemini'], 0]);
+  assert.ok(sendBoost({ text: '/boost @Gemini' }, { running: false, sleeping: true }).started > 0);
+});
+
+test('/boost with only an attachment still posts it', () => {
+  for (const [file, attach] of [[{ image: { data: 'x' } }, { path: 'images/p.png', upload: true }], [{ file: { data: 'x' } }, { path: 'files/d.pdf', doc: true }]]) {
+    const { armed, posts } = sendBoost({ text: '/boost @Gemini', ...file });
+    assert.deepEqual(armed, ['gemini']);
+    assert.deepEqual([posts.at(-1).from, posts.at(-1).text, { ...posts.at(-1).attach }], ['user', '@Gemini', attach]);
+  }
+});
+
+test('/boost arms every member it names', () => {
+  assert.deepEqual(sendBoost({ text: '/boost @Gemini @Claude hello' }).armed.sort(), ['claude', 'gemini']);
+});
+
+test('a blank first search word does not hide the real one or let the file work through', { timeout: 3000 }, async (t) => {
+  const { store, calls, run } = boostRoom(t);
+  fs.writeFileSync(store.abs('keep.md'), 'keep');
+  await run({ history_search: [' ', 'archive'], files: [{ op: 'delete', path: 'keep.md' }] }, { messages: ['done'] });
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].turn, /archive entry 731/);
+  assert.equal(fs.existsSync(store.abs('keep.md')), true);
+});

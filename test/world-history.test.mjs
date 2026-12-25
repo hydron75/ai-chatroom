@@ -151,3 +151,16 @@ test('a build that changes nothing says so, and the history file stays bounded',
   for (let i = 0; i < 700; i++) turn(w, 'gpt', [{ op: 'place', at: [2, 1, 2], block: i % 2 ? 'brick' : 'stone' }]);
   assert.ok(fs.readFileSync(path.join(d, 'data', 'world-history.jsonl'), 'utf8').split('\n').length < 610);
 });
+
+test('undo goes back to the cell before the turn, not to a step inside it', () => {
+  const dir = home();
+  const w = new World(dir, IDS);
+  const place = (block) => ({ op: 'place', at: [1, 1, 1], block });
+  turn(w, 'claude', [place('stone')]);
+  turn(w, 'gpt', [place('brick'), place('glass')]);
+  w.flush();
+  const again = new World(dir, IDS);
+  assert.equal(again.undo('gpt').changes.length, 1);
+  again.flush();
+  assert.equal(new World(dir, IDS).blocks.get('1,1,1'), 'stone');
+});

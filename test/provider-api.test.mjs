@@ -11,6 +11,7 @@ import { PNG } from '../test-support/gemini-fixtures.mjs';
 const { claudeChat, openaiChat, xaiChat, openaiImage, xaiImage, ENDPOINTS } = await import('../lib/provider-api.mjs');
 const { apiCreditSnapshot, spendSnapshot, recordSpend, grokApiUsage } = await import('../lib/api-usage.mjs');
 const { Adapters } = await import('../lib/agents.mjs');
+const { UsageMonitor } = await import('../lib/usage.mjs');
 const { setLang } = await import('../lib/i18n.mjs');
 afterEach(assertNoBlockedCalls);
 setLang('en');
@@ -301,4 +302,70 @@ test('usage: grok card shows the weekly pool bar with the room spend, and keeps 
   const bad = await grokApiUsage(root, async () => { throw new Error('not signed in'); });
   assert.deepEqual(bad.windows, []);
   assert.match(bad.plan, /today \$0\.50 .* · weekly limit check failed$/);
+});
+
+test('adapters: each drawing goes to its own provider with its own key', async (t) => {
+  const { adapters } = apiRoom(t);
+  const image = () => json({ data: [{ b64_json: PNG.toString('base64') }] });
+  const calls = fetchMock(t, image(), image());
+  for (const id of ['grok', 'gpt']) assert.equal((await adapters.image(id, 'draw')).ok, true);
+  assert.deepEqual(calls.map((c) => [c.url, c.headers.authorization]), [
+    ['https://api.grok.com/v1/images/generations', `Bearer ${XKEY}`], ['https://api.openai.com/v1/images/generations', `Bearer ${OKEY}`]]);
+});
+
+test('adapters: gpt and grok send store:false on ordinary and boosted turns', async (t) => {
+  const { adapters } = apiRoom(t);
+  const calls = fetchMock(t, respReply(), respReply(), respReply(), respReply());
+  for (const id of ['gpt', 'grok']) for (const boost of [false, true]) await adapters.chat(id, 'BRIEF', 'TURN', { boost });
+  assert.deepEqual(calls.map((c) => c.body.store), [false, false, false, false]);
+});
+
+test('gpt / grok: a key echoed in an error is scrubbed', async (t) => {
+  const { adapters } = apiRoom(t);
+  const echo = (key) => json({ error: { message: `bad ${key} and ${key}` } }, 401);
+  fetchMock(t, echo(OKEY), () => { throw new Error(`socket ${OKEY}`); }, echo(XKEY), () => { throw new Error(`socket ${XKEY}`); });
+  for (const [id, key] of [['gpt', OKEY], ['grok', XKEY]]) {
+    for (const why of [/HTTP 401/, /socket/]) {
+      const r = await adapters.chat(id, 'BRIEF', 'TURN');
+      assert.equal(r.ok, false);
+      assert.match(r.detail, why);
+      assert.equal(r.detail.includes(key), false);
+    }
+  }
+});
+
+test('adapters: a missing or refused key fails; the subscription CLI is never tried', async (t) => {
+  const { root, adapters } = apiRoom(t);
+  const ids = ['claude', 'gpt', 'grok'];
+  fetchMock(t, ...ids.map(() => json({ error: { message: 'no' } }, 401)));
+  for (const [keys, why] of [[true, /^api HTTP 401/], [false, /^api .*_API_KEY is missing/]]) {
+    if (!keys) fs.rmSync(path.join(root, '.env'));
+    for (const id of ids) {
+      const r = await adapters.chat(id, 'BRIEF', 'TURN');
+      assert.equal(r.ok, false);
+      assert.match(r.detail, why);
+    }
+  }
+});
+
+test('adapters: photos and PDFs reach each provider', async (t) => {
+  const { root, adapters } = apiRoom(t);
+  const pdf = Buffer.from('%PDF-1.7 fake');
+  const images = [path.join(root, 'p.png'), path.join(root, 'd.pdf')];
+  fs.writeFileSync(images[0], PNG);
+  fs.writeFileSync(images[1], pdf);
+  const calls = fetchMock(t, claudeReply(), respReply(), respReply());
+  for (const id of ['claude', 'gpt', 'grok']) assert.equal((await adapters.chat(id, 'BRIEF', 'TURN', { images })).ok, true);
+  const parts = [calls[0].body.messages[0].content, ...calls.slice(1).map((c) => c.body.input.at(-1).content)];
+  assert.deepEqual(parts.map((list) => list.map((x) => x.type)),
+    [['image', 'document', 'text'], ['input_image', 'input_file', 'input_text'], ['input_image', 'input_file', 'input_text']]);
+  for (const list of parts) for (const [i, bytes] of [PNG, pdf].entries()) assert.ok(JSON.stringify(list[i]).includes(bytes.toString('base64')));
+});
+
+test('usage: a member on auth "api" shows its API credit, not the subscription limits', async (t) => {
+  let api = 0, cli = 0;
+  const monitor = new UsageMonitor(tempDir(t), {}, { overrides: { gpt: async () => { api++; return { plan: null, windows: [{ id: 'credit', usedPct: 75 }] }; } } });
+  monitor.gpt = async () => { cli++; return { plan: null, windows: [] }; };
+  await monitor.pollAll(['gpt']);
+  assert.deepEqual([api, cli, monitor.latest.gpt.windows[0].usedPct], [1, 0, 75]);
 });

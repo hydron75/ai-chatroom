@@ -333,3 +333,38 @@ test('N41: a full workspace refuses new files by write or append and still chang
   s.applyFileOp({ op: 'write', path: '2.md', content: 'new' }, 'gpt');
   assert.deepEqual([0, 1, 2].map((i) => s.readFile(`${i}.md`).text), ['old\nmore', 'new', 'new']);
 });
+
+test('workspace paths cannot leave the workspace', () => {
+  const safe = Store.prototype.safeRel;
+  for (const p of ['../sample.md', 'folder/../../sample.md', '..\\sample.md', 'folder\\..\\..\\sample.md', '/../sample.md']) assert.throws(() => safe(p), undefined, p);
+  assert.equal(safe('folder/sample.md'), 'folder/sample.md');
+  assert.equal(safe('folder/../sample.md'), 'sample.md');
+});
+
+test('file work cannot write text into a picture', (t) => {
+  const s = new Store(home(t));
+  fs.mkdirSync(s.abs('images'), { recursive: true });
+  fs.writeFileSync(s.abs('images/photo.png'), PNG);
+  for (const op of [{ op: 'write', content: 'x' }, { op: 'append', content: 'x' }, { op: 'edit', find: 'PNG', replace: 'x' }]) {
+    assert.throws(() => s.applyFileOp({ ...op, path: 'images/photo.png' }, 'gpt'), undefined, op.op);
+    assert.deepEqual(fs.readFileSync(s.abs('images/photo.png')), PNG);
+  }
+  assert.equal(s.applyFileOp({ op: 'delete', path: 'images/photo.png' }, 'gpt').op, 'delete');
+});
+
+test('a full note keeps the newest lines', (t) => {
+  const s = new Store(home(t));
+  s.writeNote('gpt', 'a'.repeat(4000));
+  s.appendNote('gpt', '약속');
+  assert.equal(new Store(s.root).readNote('gpt'), 'a'.repeat(3996) + '\n약속\n');
+});
+
+test('the 60KB file limit counts bytes, not characters', (t) => {
+  const s = new Store(home(t));
+  const full = '가'.repeat(20480); // 61440 bytes
+  assert.equal(s.applyFileOp({ op: 'write', path: 'a.md', content: full }, 'gpt').size, 61440);
+  for (const op of [{ op: 'write', content: full + '가' }, { op: 'append', content: '가' }, { op: 'edit', find: '가', replace: '가가' }]) {
+    assert.throws(() => s.applyFileOp({ ...op, path: 'a.md' }, 'claude'), undefined, op.op);
+    assert.deepEqual([s.readFile('a.md').text === full, s.meta['a.md'].by], [true, 'gpt']);
+  }
+});

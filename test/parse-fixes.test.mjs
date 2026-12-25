@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import https from 'node:https';
 import { Readable } from 'node:stream';
+import { domainToASCII } from 'node:url';
 import { pdfPages } from '../lib/pdf.mjs';
 import { readLink } from '../lib/link-reader.mjs';
 import { Router } from '../lib/router.mjs';
@@ -260,3 +261,16 @@ for (const [text, expected] of [
     assert.equal(router.decide('gemini', store, 0, 'auto')?.by ?? null, expected);
   });
 }
+
+test('added parameters are hidden when the page shows an international host decoded', async (t) => {
+  const page = await redirected(t, `https://${domainToASCII('한글.invalid')}/go?pin=1234`, 'https://한글.invalid/go?pin=1234');
+  assert.equal(page.text, 'https://한글.invalid/go');
+});
+
+test('added parameters are hidden whichever way the page writes the ampersand between them', async (t) => {
+  for (const amp of ['&', '&amp;', '&#38;', '&#038;', '&#x26;']) {
+    const page = await redirected(t, '/go?user=kim&ticket=FAKE01', `/go?user=kim${amp}ticket=FAKE01`);
+    assert.equal(page.text, '/go', amp);
+    t.mock.restoreAll();
+  }
+});
