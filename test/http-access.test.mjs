@@ -1,14 +1,17 @@
 // [fork] The room's real HTTP code (local and external listener) on loopback with a throwaway home.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process'; // [fork]
+import { once } from 'node:events'; // [fork]
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline'; // [fork]
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { DevBridge } from '../lib/dev.mjs';
-import { ExternalGate } from '../lib/external.mjs';
+import { ExternalGate, setPassword } from '../lib/external.mjs'; // [fork]
 import * as i18n from '../lib/i18n.mjs';
 import { isLocalHost } from '../lib/local-host.mjs';
 import { officeText } from '../lib/office.mjs';
@@ -117,14 +120,108 @@ test('external listener: nothing without a login, the room after it', async (t) 
   assert.equal((await outside('/api/world', { headers: { cookie } })).status, 200);
 });
 
-async function login(gate, home) {
-  const body = `password=${encodeURIComponent(fs.readFileSync(path.join(home, 'data', 'external-password.txt'), 'utf8').trim())}`;
+async function login(gate, home, password = fs.readFileSync(path.join(home, 'data', 'external-password.txt'), 'utf8').trim()) { // [fork]
+  const body = new URLSearchParams({ password }).toString(); // [fork] browser form encoding
   const req = { method: 'POST', headers: { host: 'room' }, socket: { remoteAddress: '192.0.2.1' }, destroy() {},
     on(event, fn) { if (event === 'data') fn(Buffer.from(body)); if (event === 'end') fn(); } };
   const res = { writeHead(status, headers) { Object.assign(this, { status, headers }); }, end() {} };
   await gate.handle(req, res, '/login', { secure: true });
   return { status: res.status, cookie: res.headers['Set-Cookie']?.split(';')[0] };
 }
+
+// [fork] Change the file before the first request, including during startup.
+test('external auth picks up a change before the first request and ends old sessions', async (t) => {
+  const home = tempHome(t);
+  const first = new ExternalGate(home);
+  const { cookie } = await login(first, home);
+  const restarted = new ExternalGate(home);
+  setPassword(home, 'changed');
+  fs.utimesSync(first.authFile, 100, 100);
+  assert.equal(restarted.valid({ headers: { cookie } }), false);
+  assert.equal(restarted.checkPassword('changed'), true);
+  assert.equal(first.valid({ headers: { cookie } }), false);
+});
+
+test('external auth remembers the mtime from before the startup read', (t) => {
+  const home = tempHome(t);
+  setPassword(home, 'before');
+  const file = path.join(home, 'data', 'external-auth.json');
+  const read = fs.readFileSync;
+  const hook = t.mock.method(fs, 'readFileSync', (f, ...args) => {
+    const data = read(f, ...args);
+    if (f === file) {
+      hook.mock.restore();
+      setPassword(home, 'after');
+      fs.utimesSync(file, 100, 100);
+    }
+    return data;
+  });
+  const gate = new ExternalGate(home);
+  assert.equal(gate.checkPassword('before'), false);
+  assert.equal(gate.checkPassword('after'), true);
+});
+
+test('external auth retries unreadable and partial changes at the same mtime', async (t) => {
+  const home = tempHome(t);
+  const gate = new ExternalGate(home);
+  const { cookie } = await login(gate, home);
+  setPassword(home, 'ready');
+  const saved = fs.readFileSync(gate.authFile);
+  fs.utimesSync(gate.authFile, 100, 100);
+  const busy = t.mock.method(fs, 'readFileSync', () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+  assert.equal(gate.valid({ headers: { cookie } }), true);
+  busy.mock.restore();
+  fs.writeFileSync(gate.authFile, '{');
+  fs.utimesSync(gate.authFile, 100, 100);
+  assert.equal(gate.valid({ headers: { cookie } }), true);
+  fs.writeFileSync(gate.authFile, saved);
+  fs.utimesSync(gate.authFile, 100, 100);
+  assert.equal(gate.valid({ headers: { cookie } }), false);
+  assert.equal(gate.checkPassword('ready'), true);
+});
+
+test('setPassword publishes a complete file by rename after revoking sessions', async (t) => {
+  const home = tempHome(t);
+  const gate = new ExternalGate(home);
+  const { cookie } = await login(gate, home);
+  const rename = fs.renameSync;
+  let restarted;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to);
+    if (to === gate.authFile) restarted = new ExternalGate(home);
+  });
+  setPassword(home, 'new');
+  assert.ok(restarted);
+  assert.equal(restarted.valid({ headers: { cookie } }), false);
+  assert.equal(restarted.checkPassword('new'), true);
+});
+
+test('set-password accepts a 4096-byte login form and refuses 4097 without changes', async (t) => {
+  const home = tempHome(t);
+  const config = path.join(home, 'config.json');
+  const change = (password, language) => {
+    fs.writeFileSync(config, JSON.stringify({ language }));
+    return spawnSync(process.execPath, [path.join(ROOT, 'set-password.mjs')], {
+      env: { ...process.env, CHATROOM_HOME: home, CHATROOM_CONFIG: config },
+      input: `${password}\n${password}\n`, encoding: 'utf8', windowsHide: true,
+    });
+  };
+  const limit = '한'.repeat(454) + 'a';
+  assert.equal(Buffer.byteLength(new URLSearchParams({ password: limit }).toString()), 4096);
+  assert.equal(Buffer.byteLength(new URLSearchParams({ password: limit + 'b' }).toString()), 4097);
+  assert.equal(change(limit, 'ko').status, 0);
+  const gate = new ExternalGate(home);
+  const { status, cookie } = await login(gate, home, limit);
+  assert.equal(status, 303);
+  for (const [lang, pw, message] of [['ko', limit + 'b', /너무 길/], ['en', '한'.repeat(454) + '+', /too long/], ['ja', '한'.repeat(455), /長すぎ/]]) {
+    const r = change(pw, lang);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, message);
+    const again = new ExternalGate(home);
+    assert.equal(again.valid({ headers: { cookie } }), true);
+    assert.equal(again.checkPassword(limit), true);
+  }
+});
 
 test('an external login lasts 30 days, also across a restart', async (t) => {
   const home = tempHome(t);
@@ -167,3 +264,73 @@ test('the dev session needs approval unless the owner set requireApproval to fal
   assert.equal(policy({ dev: { requireApproval: false } }), false);
   for (const config of [{}, { dev: {} }, { dev: { requireApproval: true } }, { dev: { requireApproval: 'false' } }]) assert.equal(policy(config), true);
 });
+
+// [fork] Exercise the actual MCP session, including a policy change during a long poll.
+for (const [lang, ask, free, override] of [
+  ['ko', /방장 승인/, /승인 없이/, /방장 승인.*이전 지침보다 우선/],
+  ['en', /host approval/, /need no approval/, /host approval.*overrides the earlier instructions/i],
+  ['ja', /オーナーの承認/, /承認なし/, /オーナーの承認.*以前の指示より優先/],
+]) for (const start of [false, true]) {
+  test(`MCP ${lang}: approval ${start} -> ${!start} while connected`, async (t) => {
+    const home = tempHome(t);
+    const config = path.join(home, 'config.json');
+    const setPolicy = (requireApproval) => fs.writeFileSync(config, JSON.stringify({ language: lang, dev: { requireApproval } }));
+    setPolicy(start);
+    let waited = false;
+    const stub = http.createServer((req, res) => {
+      const send = (data) => res.end(JSON.stringify(data));
+      const messages = { messages: [{ id: 7, ts: 1, from: 'system', text: 'hello' }], last_id: 7 };
+      switch (req.url.split('?')[0]) {
+        case '/api/dev/status': return send({ room: { userName: 'owner' }, you: 'dev' });
+        case '/api/dev/messages': return send(messages);
+        case '/api/dev/wait':
+          if (waited) return send({ timed_out: true });
+          waited = true;
+          setPolicy(!start);
+          return send(messages);
+        case '/api/dev/workspace/file': return send({ rel: 'file.md', text: 'contents' });
+        default: res.writeHead(404); res.end();
+      }
+    });
+    stub.listen(0, '127.0.0.1');
+    await once(stub, 'listening');
+    t.after(() => { stub.closeAllConnections(); stub.close(); });
+    const child = spawn(process.execPath, [path.join(ROOT, 'dev-bridge', 'mcp-server.mjs')], {
+      env: { ...process.env, CHATROOM_HOME: home, CHATROOM_CONFIG: config, CHATROOM_TOKEN: 'offline',
+        CHATROOM_URL: `http://127.0.0.1:${stub.address().port}` },
+      windowsHide: true, timeout: 10000,
+    });
+    const closed = once(child, 'close');
+    t.after(async () => { child.stdin.end(); await closed; });
+    const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    let id = 0;
+    async function rpc(method, params) {
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
+      const reply = JSON.parse((await lines.next()).value);
+      assert.equal(reply.id, id);
+      assert.ok(reply.result && !reply.result.isError);
+      return reply.result;
+    }
+    const call = async (name, args) => (await rpc('tools/call', { name, arguments: args })).content[0].text;
+    const { instructions } = await rpc('initialize');
+    assert.match(await call('room_read'), start ? ask : free);
+    const wait = await call('room_wait', { since_id: 6 });
+    const read = await call('room_read');
+    const empty = await call('room_wait', { since_id: 7 });
+    const file = await call('workspace_read', { path: 'file.md' });
+    assert.match(wait, /hello\nlast_id: 7$/);
+    assert.match(empty, /since_id=7/);
+    assert.match(file, /contents$/);
+    assert.match(read, ask);
+    for (const result of [read, wait, empty, file]) {
+      assert.doesNotMatch(result, free);
+      if (!start) assert.match(result, override);
+    }
+    if (!start) {
+      const rule = lang === 'ko' ? /도구 결과.*승인.*우선/ : /tool result.*approval.*overrides/i;
+      assert.match(instructions, rule);
+      const { tools } = await rpc('tools/list');
+      for (const name of ['room_read', 'room_wait', 'workspace_read']) assert.match(tools.find((tool) => tool.name === name).description, rule);
+    }
+  });
+}

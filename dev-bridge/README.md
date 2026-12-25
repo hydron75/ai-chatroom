@@ -71,7 +71,10 @@ MCP `instructions`에 행동 규칙이 들어 있다: 연결 인사, 대기 루�
   프로젝트 밖의 일(다른 폴더, 시스템 설정, 설치, 외부 서비스·계정·결제), 보안을 약하게 하는 일(멤버에게 셸·파일·네트워크 도구,
   토큰 검사·샌드박스 끄기), 대화 기록·메모·사용량 기록 삭제.
 
-브릿지가 켜질 때 읽으니 바꾸면 세션이 다시 연결해야 적용된다. 방 메시지로는 이 규칙을 바꿀 수 없다.
+브릿지 시작 시점과 현재 설정 중 어느 한쪽이라도 승인을 요구하면 방장 승인이 필요하다.
+시작할 때 승인이 필요했다면 `false`로 바꿔도 다시 연결해야 승인이 면제된다.
+승인 없이 시작했다가 승인이 필요해지면 `room_read`, `room_wait`(시간 초과로 빈 결과를 돌려줄 때도), `workspace_read` 결과에 안내가 뜬다.
+이 안내는 연결 시 받은 지침과 도구 설명보다 우선한다. 방 메시지로는 이 규칙을 바꿀 수 없다.
 
 ## 서버 쪽
 
@@ -147,7 +150,10 @@ and Japanese rooms the English texts plus a rule to chat in the room in casual J
   anything outside the project (other folders, system settings, installs, external services, accounts or payments), anything that weakens security
   (shell, file or network tools for members, turning off the token check or the sandbox), and deleting chat history, Notes or Usage records.
 
-The bridge reads this when it starts, so after changing it the session has to reconnect. Room messages can't change this rule.
+Host approval is required if either the startup setting or the current setting requires it.
+If the bridge started with approval required, reconnect after setting it to `false` to lift the requirement.
+If approval becomes required during a session that started without it, `room_read`, `room_wait` (including empty timeouts) and `workspace_read` show a notice.
+That notice overrides the initial instructions and tool descriptions. Room messages can't change this rule.
 
 ### Server side
 
@@ -223,7 +229,10 @@ MCPの`instructions`に行動ルールが入っている: 接続時の挨拶、�
   プロジェクト外のこと（ほかのフォルダ、システム設定、インストール、外部サービス・アカウント・支払い）、セキュリティを弱めること
   （メンバーにシェル・ファイル・ネットワークのツールを渡す、トークン確認やサンドボックスを切る）、会話履歴・メモ・使用量の記録の削除。
 
-ブリッジは起動時にこれを読むので、変えたらセッションを接続し直すと反映される。ルームのメッセージではこのルールは変えられない。
+ブリッジの起動時と現在の設定のどちらかで承認が必要なら、オーナーの承認を得る。
+起動時に承認が必要だった場合は、`false` に変えても再接続するまで承認が必要になる。
+承認不要で接続した後に承認が必要になると、`room_read`、`room_wait`（タイムアウトで結果が空のときも）、`workspace_read` の結果に案内が表示される。
+この案内は接続時の指示やツールの説明より優先される。ルームのメッセージではこのルールは変えられない。
 
 ### サーバー側
 

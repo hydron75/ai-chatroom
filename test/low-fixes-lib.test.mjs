@@ -103,6 +103,55 @@ test('K116: state.json is replaced whole, and an unreadable one is not taken for
   assert.throws(() => new Store(root), /busy/);
 });
 
+// [fork] Apply the state recovery rules to Workspace metadata too.
+test('invalid workspace metadata is backed up and reported by file name', (t) => {
+  const warnings = [];
+  t.mock.method(console, 'warn', (msg) => warnings.push(msg));
+  for (const raw of ['null', '[]', '42', '{']) {
+    const s = new Store(home(t));
+    fs.writeFileSync(s.abs('file.md'), 'keep');
+    fs.writeFileSync(s.metaFile, raw);
+    const again = new Store(s.root);
+    assert.equal(again.listFiles()[0].by, null);
+    assert.deepEqual(again.meta, {});
+    assert.equal(fs.existsSync(s.metaFile), false);
+    const backup = fs.readdirSync(s.dataDir).find((f) => /^workspace-meta\.json\.corrupt-\d+$/.test(f));
+    assert.equal(fs.readFileSync(path.join(s.dataDir, backup), 'utf8'), raw);
+    assert.match(warnings.pop(), /invalid workspace-meta\.json moved to/);
+    assert.equal(warnings.length, 0);
+  }
+});
+
+test('bad workspace entries can be listed and updated without losing other authors', (t) => {
+  const s = new Store(home(t));
+  const entries = { 'a.md': null, 'b.md': 1, 'c.md': [], 'd.md': 'bad' };
+  for (const name of Object.keys(entries)) fs.writeFileSync(s.abs(name), 'keep');
+  fs.writeFileSync(s.metaFile, JSON.stringify({ ...entries, 'good.md': { by: 'claude' } }));
+  const again = new Store(s.root);
+  for (const f of again.listFiles()) {
+    assert.equal(f.by, null);
+    again.touchMeta(f.path, 'gpt', false);
+  }
+  const saved = new Store(s.root);
+  assert.equal(saved.meta['good.md'].by, 'claude');
+  for (const name of Object.keys(entries)) assert.equal(saved.meta[name].createdBy, 'gpt');
+});
+
+test('K062: malformed build items cost only their line and keep their seq reserved', (t) => {
+  const root = home(t);
+  const data = path.join(root, 'data');
+  fs.writeFileSync(path.join(data, 'world.json'), JSON.stringify({ blocks: { '1,1,1': 'stone' } }));
+  const items = [[['b', '1,1,1', null, 'stone']], [null], [['s', '2,1,1'], {}], [['d', 3]], [['x', 'key']], ['bad'], null];
+  const lines = items.map((list, i) => JSON.stringify({ seq: i + 1, by: 'gpt', items: list }));
+  fs.writeFileSync(path.join(data, 'world-history.jsonl'), lines.join('\n') + '\n');
+  const w = new World(root, []);
+  assert.deepEqual(w.recentBuilds(10).map((b) => b.seq), [1]);
+  const again = new World(root, []);
+  assert.equal(again.undo('gpt').changes.length, 1);
+  assert.equal(again.history.seq, items.length + 1);
+  assert.equal(again.blocks.size, 0);
+});
+
 test('K062: a last line missing only its newline survives the next build', (t) => {
   const file = path.join(home(t), 'h.jsonl');
   fs.writeFileSync(file, JSON.stringify({ seq: 1, by: 'gpt', items: [] }));
@@ -350,6 +399,17 @@ test('file work cannot write text into a picture', (t) => {
     assert.deepEqual(fs.readFileSync(s.abs('images/photo.png')), PNG);
   }
   assert.equal(s.applyFileOp({ op: 'delete', path: 'images/photo.png' }, 'gpt').op, 'delete');
+});
+
+// [fork] The disk copy and return value must agree at the UTF-16 boundary.
+test('writeNote drops only a split leading surrogate', (t) => {
+  const s = new Store(home(t));
+  for (const n of [3998, 3999]) {
+    const tail = '한'.repeat(n);
+    const expected = n === 3998 ? '🌱' + tail : tail;
+    assert.equal(s.writeNote('gpt', 'a🌱' + tail), expected);
+    assert.equal(s.readNote('gpt'), expected);
+  }
 });
 
 test('a full note keeps the newest lines', (t) => {

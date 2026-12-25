@@ -5,7 +5,7 @@ import path from 'node:path';
 import { KEY, json, httpMock, bodyOf, assertNoBlockedCalls } from '../test-support/gemini-offline-guard.mjs';
 import { NORMAL, BOOST, IMAGE, BRIEF, PROMPT, ACTION, EXPECTED_USAGE, EXPECTED_CHAT_USAGE, ZERO_USAGE, text, output, ok, error, PNG, JPEG, WEBP, GIF, imageBlock, imageReply, chatArgs, tempRoot, cfg, abortOnSignal } from '../test-support/gemini-fixtures.mjs';
 // Dynamic imports ensure the deny-by-default guard runs before app modules are loaded.
-const { geminiChat, geminiImage, DEFAULT_IMAGE_MODEL } = await import('../lib/gemini-api.mjs');
+const { geminiChat, geminiImage, DEFAULT_IMAGE_MODEL, formatUsageLog } = await import('../lib/gemini-api.mjs'); // [fork]
 const { Adapters } = await import('../lib/agents.mjs');
 afterEach(assertNoBlockedCalls);
 
@@ -40,6 +40,14 @@ test('01 normal chat: complete brief and turn, stateless on subsequent call, sto
   });
   assert.equal(bodyOf(calls, 1).system_instruction, `${BRIEF}\n이전 대화 요약`);
   assert.deepEqual(bodyOf(calls, 1).input, [text('다음 턴')]);
+});
+
+// [fork] A non-standard status is included in the usage log.
+test('interactions: usage and log scrub the key from status', async (t) => {
+  httpMock(t, ok({ status: `bad ${KEY}` }));
+  const r = await geminiChat(chatArgs());
+  assert.equal(r.usage.status, 'bad ***');
+  assert.equal(formatUsageLog(r.usage).includes(KEY), false);
 });
 
 test('02 unset optional fields: no empty generation_config, system_instruction or tools', async (t) => {

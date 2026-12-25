@@ -8,7 +8,7 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { json, assertNoBlockedCalls } from '../test-support/gemini-offline-guard.mjs';
 import { PNG } from '../test-support/gemini-fixtures.mjs'; // [fork] K108: real 2x2 PNG
-const { geminiImage, vertexToken } = await import('../lib/gemini-api.mjs');
+const { geminiImage, vertexToken, formatUsageLog } = await import('../lib/gemini-api.mjs'); // [fork]
 afterEach(assertNoBlockedCalls);
 
 const TOKEN = 'FAKE_VERTEX_TOKEN_FOR_REGRESSION_ONLY';
@@ -78,6 +78,14 @@ test('vertex image: error detail never contains the token', async (t) => {
   assert.equal(r.ok, false);
   assert.match(r.detail, /HTTP 403 PERMISSION_DENIED/);
   assert.equal(r.detail.includes(TOKEN), false);
+});
+
+// [fork] Failed images still report usage.
+test('vertex image: usage and log scrub the token from finishReason', async (t) => {
+  mockFetch(t, json({ candidates: [{ finishReason: `bad ${TOKEN}` }] }));
+  const r = await geminiImage({ vertex, prompt: 'P' });
+  assert.equal(r.usage.status, 'bad ***');
+  assert.equal(formatUsageLog(r.usage).includes(TOKEN), false);
 });
 
 test('vertex image: missing token fails without calling fetch or falling back to the key', async (t) => {
