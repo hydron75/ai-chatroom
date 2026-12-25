@@ -770,6 +770,7 @@ async function main() {
 
   step(t.stepConfig);
   const cfg = await configure(pins, lang, prevLang);
+  if (!cfg) { process.exitCode = 1; return; } // [fork] test calls would ignore the broken file's settings
   const port = Number(cfg?.port) || 8321;
 
   if (ready.length) {

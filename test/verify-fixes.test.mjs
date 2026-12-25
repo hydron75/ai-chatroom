@@ -73,7 +73,7 @@ function noticeRoom(t, failFirst = false) {
   return { post, advance, turns, store, a: agents.gemini };
 }
 
-for (const [kind, by, from] of [['error', 'gemini', 'user'], ['dev', DEV.id, DEV.id]]) {
+for (const [kind, by, from] of [['error', 'gemini', 'user'], ['dev', DEV.id, DEV.id], ['pause', undefined, 'user']]) { // [fork] N07: pause
   test(`K121/K122: system ${kind} waits for a message from ${from} and stays in history`, { timeout: 3000 }, async (t) => {
     const { post, advance, turns, a } = noticeRoom(t);
     post({ from: 'system', kind, by, text: 'notice-only' });
@@ -150,7 +150,7 @@ const app = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'
 const composer = app.slice(app.indexOf('async function send()'), app.indexOf("$('#send').onclick"));
 const webI18n = fs.readFileSync(new URL('../public/i18n.js', import.meta.url), 'utf8').replace(/^export /gm, '');
 
-function sendToRoom(body) {
+function sendToRoom(body, more = {}) {
   const room = { running: true, lastUserAt: 0 };
   const writes = [];
   const save = (item) => { writes.push(item); return item; };
@@ -158,7 +158,7 @@ function sendToRoom(body) {
     p: '/api/send', body, room, Router, ...roomI18n, res: {},
     sendJson: (_, status, data) => ({ status, ...data }),
     store: { byId: new Map(), listFiles: () => [] }, post: save, saveUpload: save, saveDoc: save,
-    broadcast() {}, describeUpload() {},
+    broadcast() {}, describeUpload() {}, ...more,
   }, { timeout: 1000 });
   return { ...response, writes, room };
 }
@@ -755,4 +755,23 @@ test('K028: a recovered chat after an unreadable boosted reply is labelled as th
   assert.equal(store.lastMessage().text, 'rest');
   assert.equal(store.lastMessage().model, 'base');
   assert.ok(!store.lastMessage().deep);
+});
+
+// [fork] N38: a refused attachment must not leave its /boost behind for the next message.
+test('N38: /boost is armed and announced only after its attachment is accepted', { timeout: 3000 }, () => {
+  const send = (body, refuse) => {
+    const armed = [];
+    const more = { MEMBERS, name: (id) => MEMBERS[id].name, boostMode: () => 'auto', hasBoost: () => true, router: { arm: (id) => armed.push(id) },
+      tx: () => ({ boostArmed: (who) => `armed ${who}`, sep: ', ' }) };
+    if (refuse) more.saveUpload = more.saveDoc = () => { throw new Error('refused'); };
+    const { status, error, writes } = sendToRoom(body, more);
+    return { status, error, armed, posts: writes.filter((w) => w?.from).map((w) => w.text) };
+  };
+  for (const file of [{ image: { data: 'x' } }, { file: { data: 'x' } }]) {
+    assert.deepEqual(send({ text: '/boost @Gemini look', ...file }, true), { status: 400, error: 'refused', armed: [], posts: [] });
+    assert.deepEqual(send({ text: '/boost @Gemini look', ...file }), { status: 200, error: undefined, armed: ['gemini'], posts: ['armed Gemini', '@Gemini look'] });
+  }
+  assert.deepEqual(send({ text: '/boost @Gemini look' }).posts, ['armed Gemini', '@Gemini look']);
+  const alone = send({ text: '/boost @Gemini' });
+  assert.deepEqual([alone.armed, alone.posts], [['gemini'], ['armed Gemini']]);
 });

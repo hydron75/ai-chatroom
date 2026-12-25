@@ -936,3 +936,31 @@ test('K043: a read position past the last valid message is pulled back on load',
   await r.start();
   assert.equal(r.a.calls, 1);
 });
+
+// [fork] N41: pictures count against the workspace limit before anything is spent on them.
+test('N41: a full workspace refuses drawings and world shots before and after they are made', async (t) => {
+  const { ctx, a, store, run } = cancellationRoom(t);
+  let drawn = 0, shots = 0;
+  const image = path.join(store.dataDir, 'out.png');
+  fs.writeFileSync(image, 'png');
+  ctx.adapters.image = async () => { drawn++; fill(300); return { ok: true, file: image }; };
+  ctx.shootWorld = async () => { shots++; fill(300); return Buffer.from('png'); };
+  const fill = (n) => { for (let i = store.listFiles().length; i < n; i++) fs.writeFileSync(store.abs(`${i}.md`), ''); };
+  for (const [before, made] of [[299, 1], [300, 1]]) {
+    fill(before);
+    await run(reply({ image: 'draw' }));
+    await flushTurn();
+    assert.deepEqual([drawn, store.listFiles().length, a.imageBusy], [made, 300, false]);
+    assert.deepEqual([store.lastMessage().kind, /한도/.test(store.lastMessage().text)], ['error', true]);
+  }
+  fs.rmSync(store.abs('299.md'));
+  for (const made of [1, 1]) {
+    await run(reply({ world_shot: {} }));
+    assert.deepEqual([shots, store.listFiles().length, store.lastMessage().kind], [made, 300, 'error']);
+  }
+  fs.rmSync(store.abs('1.md'));
+  ctx.adapters.image = async () => ({ ok: true, file: image });
+  await run(reply({ image: 'draw' }));
+  await flushTurn();
+  assert.ok(store.lastMessage().attach?.path);
+});

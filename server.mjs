@@ -206,7 +206,7 @@ function turnToken(a) {
     check() { if (this.cancelled) throw new Error('turn cancelled'); },
   };
 }
-const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep', 'remind', 'error', 'dev']); // [fork] K121/K122
+const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep', 'remind', 'error', 'dev', 'pause']); // [fork] K121/K122
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const name = (id) => displayName(id, cfg.userName);
@@ -255,7 +255,7 @@ const T = {
     shotFail: (id, err) => `${name(id)}의 월드 스크린샷 실패: ${err}`,
     cantDraw: (id, busy, sec) => `${nameJ(id, '은/는')} 아직 그림을 못 그려 (${busy ? '그리는 중' : `${sec}초 뒤 가능`})`,
     drawing: (id) => `🎨 ${name(id)} 그림 그리는 중…`,
-    drawFail: (id) => `${name(id)}의 그림 생성 실패`,
+    drawFail: (id, why) => `${name(id)}의 그림 생성 실패${why ? `: ${why}` : ''}`,
     slept: () => `💤 ${withJosa(cfg.userName, cfg.userName, '이/가')} 한동안 조용해서 다들 잠들었어. 말 걸면 깨어나.`,
     officeNote: '(글자와 표를 뽑은 거야. 차트와 도형으로 그린 도식은 안 들어 있으니 안 보인다고 해)',
     officeNoteBlind: '(글자와 표만 뽑은 거야. 그림·차트는 안 들어 있어)',
@@ -345,7 +345,7 @@ const T = {
     shotFail: (id, err) => `${name(id)}'s world screenshot failed: ${err}`,
     cantDraw: (id, busy, sec) => `${name(id)} can't draw yet (${busy ? 'still drawing' : `ready in ${sec}s`})`,
     drawing: (id) => `🎨 ${name(id)} is drawing…`,
-    drawFail: (id) => `${name(id)}'s image generation failed`,
+    drawFail: (id, why) => `${name(id)}'s image generation failed${why ? `: ${why}` : ''}`,
     slept: () => `💤 Everyone dozed off since ${cfg.userName} went quiet. Say something to wake them up.`,
     officeNote: '(Text and tables. Charts and diagrams drawn with shapes are not included, so say you cannot see them)',
     officeNoteBlind: '(Text and tables only. Pictures and charts are not included)',
@@ -435,7 +435,7 @@ const T = {
     shotFail: (id, err) => `${name(id)}のワールドのスクショが失敗: ${err}`,
     cantDraw: (id, busy, sec) => `${name(id)}はまだ絵を描けない(${busy ? '描いてる途中' : `あと${sec}秒`})`,
     drawing: (id) => `🎨 ${name(id)}が絵を描いてる…`,
-    drawFail: (id) => `${name(id)}の画像生成が失敗`,
+    drawFail: (id, why) => `${name(id)}の画像生成が失敗${why ? `: ${why}` : ''}`,
     slept: () => `💤 ${cfg.userName}がしばらく静かだったから、みんな寝ちゃった。話しかければ起きるよ。`,
     officeNote: '(文字と表を取り出したもの。グラフや図形で描いた図は入っていないので、見えないと言って)',
     officeNoteBlind: '(文字と表だけを取り出したもの。画像やグラフは入っていない)',
@@ -748,6 +748,8 @@ function unseenUploads(unseen) { // [fork] K118: same cutoff as the prompt
 
 // [fork] Only model failures can retry, never prompt preparation or action errors.
 class ModelCallError extends Error {}
+// [fork] The call itself worked, attachments included; the reply only asked for a boost.
+class BoostOnlyError extends ModelCallError {}
 
 async function ask(a, reason, openFile, deep = null) {
   const token = a.turn; // [fork] Never build a follow-up from post-cancellation history.
@@ -760,8 +762,9 @@ async function ask(a, reason, openFile, deep = null) {
   const ups = canSee && !openFile ? unseenUploads(unseen) : [];
   const images = openFile?.images ? openFile.images : openFile?.image || openFile?.pdf ? [openFile.image || openFile.pdf] : ups.map((m) => store.abs(m.attach.path));
   const attached = new Set(ups.map((m) => m.id));
-  // [fork] Hide boost on every default call after it was used, including text-only retries.
-  const afterBoost = !deep && token.boostStarted;
+  // [fork] Hide boost on every default call after it was used, including text-only retries,
+  // and when retrying a failed turn that could not switch it on anyway.
+  const afterBoost = !deep && (token.boostStarted || (!!turnRetries[a.id] && !(hasBoost(a.id) && boostMode() === 'auto' && selfBoostWait(a) <= 0)));
   const mode = afterBoost ? 'off' : boostMode();
   const brief = buildBrief(a.id, cfg, { deep, mode, devOnline: devBridge.online, canSee, canReadPdf: adapters.canReadPdf(a.id) });
   const max = adapters.maxPromptChars(a.id) - brief.length - 200;
@@ -797,8 +800,9 @@ async function ask(a, reason, openFile, deep = null) {
   if (res.cancelled) a.retryable = false;
   if (!res.ok) throw new ModelCallError(res.detail || 'empty reply');
   const act = parseAction(res.text);
+  if (act) dropBlankAsks(act); // [fork]
   // [fork] Fail before runTurn closes the retry window for the first reply.
-  if (afterBoost && boostOnly(act)) throw new ModelCallError(tx().boostOnly);
+  if (afterBoost && boostOnly(act)) throw new BoostOnlyError(tx().boostOnly);
   if (!act) store.log(a.id, 'could not parse a JSON action');
   else if (act.plain) store.log(a.id, 'no JSON action; posting the plain reply as messages'); // [fork]
   return act;
@@ -815,6 +819,18 @@ function chatMessages({ action, messages, show }) {
 function lookupChat(act) {
   const messages = chatMessages(act);
   return messages.length ? { action: 'say', messages, reply_to: act.reply_to } : null;
+}
+
+// [fork] Models sometimes fill in unused fields. Drop blank lookups, boosts and shows once, before anything
+// reads them. {} is a real request only for world_look and world_shot, where every option has a default.
+const isBlank = (v) => (typeof v === 'string' ? !v.trim() : Array.isArray(v) ? v.every(isBlank)
+  : v && typeof v === 'object' ? Object.values(v).every(isBlank) : !v);
+function dropBlankAsks(act) {
+  if (Array.isArray(act.fetch)) act.fetch = act.fetch.filter((v) => !isBlank(v)); // the first one is read
+  for (const k of ['open', 'history_search', 'fetch', 'world_look', 'world_shot', 'boost', 'deep', 'show']) {
+    const all = k.startsWith('world_') && act[k] && typeof act[k] === 'object' && !Array.isArray(act[k]);
+    if (!all && isBlank(act[k])) delete act[k];
+  }
 }
 
 // [fork] A pending lookup asks for more information before taking action.
@@ -869,7 +885,7 @@ async function runTurn(a) {
       } else {
         deep = { by: 'self', reason: tx().selfBoost(String(selfAsk).replace(/\s+/g, ' ').slice(0, 100)) };
         // Let the default model's one-line lead-in ("잠깐, 제대로 답할게") through first.
-        const lead = Array.isArray(act.messages) ? act.messages.filter(Boolean).slice(0, 1) : [];
+        const lead = Array.isArray(act.messages) ? chatMessages(act).slice(0, 1) : []; // [fork] nothing from a pass
         if (lead.length) spoke = await perform(a, { action: 'say', messages: lead, reply_to: act.reply_to }, snapshot, 'urgent', turnMeta(a, null));
         token.check(); // [fork] before announcing or requesting a self-boost
         startDeep(a, deep);
@@ -878,7 +894,7 @@ async function runTurn(a) {
         // minus the lead-in, shown as the default model's.
         const keepChat = () => {
           // [fork] The lead-in was already posted and cannot cover a failed re-ask.
-          act = lookupChat({ ...before, messages: Array.isArray(before.messages) ? before.messages.filter(Boolean).slice(lead.length) : before.messages });
+          act = lookupChat({ ...before, messages: chatMessages(before).slice(lead.length) });
           deep = null;
           a.deepNow = false;
           pushMembers();
@@ -963,7 +979,7 @@ async function runTurn(a) {
         }
         // [fork] A PDF the API refuses (or is too slow on): say so instead of dropping it silently.
         r = await askRouted(a, 'open', opened, deep).catch((e) => {
-          if (!(opened.pdf || opened.images) || token.cancelled) throw e; // [fork]
+          if (!(opened.pdf || opened.images) || token.cancelled || e instanceof BoostOnlyError) throw e; // [fork]
           store.log(a.id, `open ${opened.pdf ? 'pdf' : 'pictures'} failed: ${e.message}`);
           // [fork] K123: askRouted already exhausted boost. Retry text only on the default model.
           if (opened.images) return askRouted(a, 'open', { rel: f.rel, text: shorten(openOffice(f, store.abs(f.rel), tx(), { page: act.open_page }).text) }, null);
@@ -1257,6 +1273,7 @@ async function takeWorldShot(id, req) {
       from[1] = fy;
     }
   }
+  const checkRoom = () => { if (store.listFiles().length >= 300) throw new Error(tx().fileLimit); }; // [fork]
   const opts = {
     checkTurn: () => token.check(), // [fork]
     night: v.night === true || v.night === 'true' || v.night === 1,
@@ -1278,8 +1295,10 @@ async function takeWorldShot(id, req) {
   };
   setStatus(agents[id], 'reading');
   try {
+    checkRoom(); // [fork] before starting the browser
     const png = await shootWorld(HOME_DIR, cfg.port, opts);
     token.check(); // [fork] before saving or posting
+    checkRoom(); // [fork] others may have saved files meanwhile
     const d = new Date();
     const p2 = (n) => String(n).padStart(2, '0');
     let rel = `images/world-${id}-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.png`;
@@ -1329,6 +1348,10 @@ async function startImage(a, req) {
     post({ from: 'system', kind: 'error', by: id, text: tx().cantDraw(id, a.imageBusy, Math.ceil(wait / 1000)) });
     return;
   }
+  // [fork] Check before paying for a picture, and again before saving it.
+  const full = () => store.listFiles().length >= 300;
+  const refuse = () => post({ from: 'system', kind: 'error', by: id, text: tx().drawFail(id, tx().fileLimit) });
+  if (full()) { refuse(); return; }
   a.imageTurn = token; // [fork] still cancellable after runTurn finishes
   a.imageBusy = true;
   pushMembers();
@@ -1338,7 +1361,8 @@ async function startImage(a, req) {
     const res = await withApiTag(id, () => adapters.image(id, prompt, { refSheet })); // [fork]
     if (token.cancelled || res.cancelled) return; // [fork] no copies, stickers or posts
     store.log(id, `image ok=${res.ok} ref=${refSheet ? path.basename(refSheet) : '-'} ${res.file || res.detail}`);
-    if (res.ok) {
+    if (res.ok && full()) refuse(); // [fork]
+    else if (res.ok) {
       const d = new Date();
       const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
       const rel = `images/${id}-${stamp}${path.extname(res.file).toLowerCase() || '.png'}`;
@@ -1623,15 +1647,13 @@ async function handleApi(req, res, url) {
     room.lastUserAt = Date.now();
     // "/boost @멤버 [할 말]": that member's next turn runs on its boost settings.
     const cmd = Router.parseCommand(text);
+    let boosted = []; // [fork] armed only once the attachment is accepted
     if (cmd) {
       if (!cmd.ids.length) return sendJson(res, 400, { error: tx().boostWho });
       if (boostMode() === 'off') return sendJson(res, 400, { error: tx().boostOff });
       const ids = cmd.ids.filter((id) => hasBoost(id));
       if (!ids.length) return sendJson(res, 400, { error: tx().boostNone });
-      for (const id of ids) router.arm(id);
-      post({ from: 'system', kind: 'deep', text: tx().boostArmed(ids.map(name).join(tx().sep)) });
-      if (!room.running && room.sleeping) startRoom();
-      if (!cmd.rest && !hasImage && !hasFile) return sendJson(res, 200, { ok: true, running: room.running });
+      boosted = ids;
       text = `${ids.map((id) => `@${MEMBERS[id].name}`).join(' ')} ${cmd.rest}`.trim();
     }
     let attach;
@@ -1641,6 +1663,12 @@ async function handleApi(req, res, url) {
     } else if (hasFile) {
       try { attach = { path: saveDoc(body.file), doc: true }; } catch (e) { return sendJson(res, 400, { error: e.message }); }
       broadcast('ws', store.listFiles());
+    }
+    if (boosted.length) {
+      for (const id of boosted) router.arm(id);
+      post({ from: 'system', kind: 'deep', text: tx().boostArmed(boosted.map(name).join(tx().sep)) });
+      if (!room.running && room.sleeping) startRoom();
+      if (!cmd.rest && !attach) return sendJson(res, 200, { ok: true, running: room.running });
     }
     const replyTo = Number(body.replyTo);
     const msg = post({ from: 'user', text, replyTo: store.byId.has(replyTo) ? replyTo : undefined, attach });

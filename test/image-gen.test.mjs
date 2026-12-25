@@ -75,3 +75,21 @@ test('server.mjs and lib/prompt.mjs use canGenerateImage() instead of inline .im
     );
   }
 });
+
+// [fork] N40: offer a reference sheet or a look at the 3D view only to members that get one.
+test('buildBrief offers ref and seeing the world shot only where they work, in all languages', () => {
+  const own = { ko: '직접 보려면', en: 'see the 3D view yourself', ja: '直接見るなら' };
+  for (const lang of LANGS) {
+    setLang(lang);
+    const brief = (id, grok = {}, canSee = false) => buildBrief(id, baseCfg({ agents: { ...baseCfg().agents, grok: { model: 'grok-4.7', ...grok } } }), { canSee });
+    const cli = brief('grok');
+    assert.doesNotMatch(cli, /"ref"/, lang);
+    assert.match(cli, /"image":.*"save_as"/, lang);
+    assert.match(cli, /"stickers\/grok\//, lang);
+    assert.ok(cli.includes('"world_shot"') && !cli.includes(own[lang]), lang);
+    for (const on of [{ auth: 'api' }, { imageEdit: true }]) assert.equal(brief('grok', on).match(/"ref"/g).length, 2, lang);
+    assert.equal(brief('gpt').match(/"ref"/g).length, 2, lang);
+    assert.ok(brief('grok', { seePhotos: true }, true).includes(own[lang]), lang);
+  }
+  setLang('ko');
+});

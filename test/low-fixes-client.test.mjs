@@ -273,3 +273,27 @@ test('K095: setup explains invalid top-level values in all languages without wri
     }
   }
 });
+
+test('N23: a reload keeps the newest seven world chat lines', async () => {
+  const { load, emit, requests, lines } = worldClient();
+  emit('msg', msg(1));
+  const pending = load();
+  requests[0].reply({ blocks: [] });
+  await new Promise(setImmediate);
+  requests[1].reply(state(...[1, 2, 3, 4, 5, 6, 7, 8].map(msg)));
+  await pending;
+  assert.deepEqual(lines(), [2, 3, 4, 5, 6, 7, 8].map((id) => msg(id).text));
+});
+
+test('N25: setup stops at a config file it cannot use instead of offering test calls', async () => {
+  const code = part(setup, 'step(t.stepConfig);', 'let shortcut = false;');
+  for (const [cfg, want] of [[null, []], [{ port: 9000 }, ['ask', 'call']]]) {
+    const did = [], process = {};
+    await runInNewContext(`(async () => { ${code} })()`, {
+      t: {}, step: noop, say: noop, dim: String, pins: {}, lang: 'en', prevLang: 'en', ready: [1], bins: {}, process,
+      configure: async () => cfg, yes: async () => did.push('ask'), testCalls: async () => did.push('call'),
+    });
+    assert.deepEqual(did, want);
+    assert.equal(process.exitCode, cfg ? undefined : 1);
+  }
+});

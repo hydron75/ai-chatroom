@@ -139,6 +139,77 @@ test('long redirect values stay hidden even inside words, titles and metadata', 
   assert.deepEqual([page.title, page.about, page.text], ['a', 'b!', 'c!']);
 });
 
+// [fork] R12: "&" and "#" end a short value, and the host may be written in other ways.
+test('R12: short redirect values are hidden before a fragment, another parameter or an escaped ampersand', async (t) => {
+  const hide = async (text, type) => {
+    const page = await redirected(t, '/go?pin=1234', text, type);
+    t.mock.restoreAll();
+    return page;
+  };
+  for (const at of ['https://example.invalid', 'http://EXAMPLE.invalid:443', '//example.invalid', 'example.invalid', '']) {
+    for (const rest of ['#view', '&lang=en', '&amp;lang=en', '&#38;lang=en', '&quot;', '']) {
+      const page = await hide(`see ${at}/go?pin=1234${rest} END`);
+      assert.equal(page.text, `see ${at}/go${rest} END`);
+    }
+  }
+  const html = `<title>https://example.invalid/go?pin=1234#view</title>
+    <meta name="description" content="https://example.invalid/go?pin=1234&amp;lang=en"><p>/go?pin=1234&amp;lang=en</p>`;
+  assert.doesNotMatch(JSON.stringify(await hide(html, 'text/html')), /1234/);
+  const other = 'https://notexample.invalid/go?pin=1234#view /go?pin=12345 https://unrelated.invalid/go?pin=1234&a=1 /go?pin=1234.5';
+  assert.equal((await hide(other)).text, other);
+});
+
+function hops(t, locations, content) {
+  t.mock.method(https, 'get', (url, opts, respond) => {
+    const res = Readable.from([Buffer.from(content)]);
+    const location = locations.shift();
+    res.statusCode = location ? 302 : 200;
+    res.headers = location ? { location } : { 'content-type': 'text/plain' };
+    respond(res);
+    return res;
+  });
+  return readLink('https://example.invalid/');
+}
+
+test('R12: a short value stays hidden after a further redirect', async (t) => {
+  const page = await hops(t, ['?pin=1234', '/done'], 'https://example.invalid/?pin=1234#view');
+  assert.equal(page.text, 'https://example.invalid/#view');
+});
+
+test('N12: parameters added by a later relative redirect are removed with the full address', async (t) => {
+  for (const key of ['1234', 'abcde']) {
+    for (const [written, clean] of [['https://other.invalid', 'https://other.invalid'], ['https://OTHER.invalid', 'https://OTHER.invalid']]) {
+      const page = await hops(t, [`${written}/file?key=${key}`, `?key=${key}&sig=private`],
+        `${written}/file?key=${key}&sig=private and ${written}/file?key=${key}&amp;sig=private`);
+      assert.equal(page.text, `${clean}/file and ${clean}/file`);
+      t.mock.restoreAll();
+    }
+  }
+});
+
+test('N12: repeated redirects do not multiply the work on a large page', async (t) => {
+  let passes = 0;
+  const replaceAll = String.prototype.replaceAll;
+  t.mock.method(String.prototype, 'replaceAll', function (...args) { if (this.length > 1000) passes++; return replaceAll.apply(this, args); });
+  const text = 'e/?a#b '.repeat(1000) + '&amp; &#38; &#038; &#x26;';
+  assert.equal((await hops(t, Array(5).fill('?a#b'), text)).text, text); // short, and part of another address
+  assert.ok(passes <= 10, `${passes} passes`);
+});
+
+test('N13: added parameters are hidden when the page shows a non-ASCII address decoded', async (t) => {
+  const at = '/' + encodeURIComponent('한글');
+  for (const [query, shown] of [['?key=private', '?key=private'], ['?pin=1234', '?pin=1234#view'], [`?q=${encodeURIComponent('비밀')}`, '?q=비밀']]) {
+    const page = await redirected(t, at + query, `(https://example.invalid/한글${shown}) https://example.invalid${at}${query}`);
+    assert.equal(page.text, `(https://example.invalid/한글${shown.includes('#') ? '#view' : ''}) https://example.invalid${at}`);
+    t.mock.restoreAll();
+  }
+  const mixed = `${at}?q=비밀번호 /한글?q=${encodeURIComponent('비밀번호')}`; // only one half decoded
+  assert.equal((await redirected(t, `${at}?q=${encodeURIComponent('비밀번호')}`, mixed)).text, `${at} /한글`);
+  t.mock.restoreAll();
+  const other = 'https://unrelated.invalid/x?q=비밀번호';
+  assert.equal((await redirected(t, `?q=${encodeURIComponent('비밀')}`, other)).text, other);
+});
+
 // [fork] A short date can also be part of a decimal calculation.
 for (const [text, expected] of [
   ['3 * 10.25 - 10.15 + 3 = ?', 'context'],
@@ -152,6 +223,14 @@ for (const [text, expected] of [
   ['12-24 - 12-26?', null],
   ['010-1234-5678 맞아?', null],
   ['5 - 3?', null],
+  ['12.24-12.26 - 2박 어때?', null], // [fork] R18
+  ['12.24-12.26 / 2명 예약 가능해?', null],
+  ['12.30 - 01.02 - 3박 어때?', null],
+  ['12.24 - 12.26 / 2 people?', null],
+  ['12.24-12.26 - 2泊できる?', null],
+  ['3 * 10.25 - 10.15 - 2명?', 'context'],
+  ['12.24 - 12.26 - 2?', 'context'],
+  ['12.24 - 12.26 * 2명?', 'context'],
 ]) {
   test(`auto boost for "${text}" is ${expected}`, () => {
     const router = new Router({ agents: { gemini: { boost: { model: 'test' } } } });
