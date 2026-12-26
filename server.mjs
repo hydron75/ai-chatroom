@@ -19,7 +19,7 @@ import { UsageMonitor } from './lib/usage.mjs';
 import { usagePollDue } from './lib/usage-gate.mjs'; // [fork]
 import { readVertexTrial } from './lib/burger-credits.mjs'; // [fork]
 import { readApiCredit, grokApiUsage } from './lib/api-usage.mjs'; // [fork]
-import { buildBrief, buildTurn, parseAction, modelLabel, when } from './lib/prompt.mjs';
+import { buildBrief, buildTurn, parseAction, modelLabel, when, splitBubbles } from './lib/prompt.mjs'; // [fork]
 import { Router } from './lib/router.mjs';
 import { AI_IDS, MEMBERS, DEV, displayName, mentions, atMentions, withJosa, canGenerateImage } from './lib/members.mjs';
 import { DevBridge, devChainState } from './lib/dev.mjs';
@@ -155,8 +155,9 @@ room.sleeping ??= false;
 room.speed ??= cfg.speed;
 room.boostMode ??= cfg.boost.mode;
 room.autoSleepMin ??= cfg.autoSleepMinutes;
+if (store.recoverRoom) room.enabled = {}; // [fork] Discard malformed member settings.
 room.enabled ??= {};
-for (const id of AI_IDS) room.enabled[id] ??= true;
+for (const id of AI_IDS) room.enabled[id] ??= !store.recoverRoom; // [fork] Only fresh rooms and new IDs default on.
 room.lastUserAt = Date.now();
 room.calls ??= 0;
 store.state.seen ??= {};
@@ -188,7 +189,6 @@ function saveSeen(retry = true) {
     }, 500);
   }
 }
-if (AI_IDS.some((id) => store.state.seen[id] !== agents[id].seen)) saveSeen(); // [fork] K116: new or corrected, before any new arrivals
 
 const isActive = (id) => room.enabled[id] && avail[id];
 // [fork] A restart or rejoin must never revive an old turn, including its background image.
@@ -206,7 +206,7 @@ function turnToken(a) {
     check() { if (this.cancelled) throw new Error('turn cancelled'); },
   };
 }
-const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep', 'remind', 'error', 'dev', 'pause']); // [fork] K121/K122
+const QUIET_KINDS = new Set(['deep', 'file', 'join', 'leave', 'world', 'drawing', 'sleep', 'remind', 'error', 'dev', 'pause', 'recovery']); // [fork] K121/K122
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const name = (id) => displayName(id, cfg.userName);
@@ -223,6 +223,7 @@ const T = {
     boostOn: (id, model, why) => `🔥 ${name(id)} 진심모드 — ${model} · ${why}`,
     boostFail: (id, timeout) => `${name(id)} 진심모드가 ${timeout ? '너무 오래 걸려서' : '실패해서'} 기본 모델로 답할게`,
     boostOnly: '기본 모델이 답 없이 진심모드만 또 요청했어', // [fork] Explain the empty fallback.
+    recovery: '상태 파일이 손상돼서 멤버를 모두 꺼 뒀어. 필요한 멤버를 켜 줘.', // [fork] Room recovery.
     selfBoost: (why) => `스스로 판단: ${why}`,
     shotBlind: '(월드 스크린샷을 찍었는데 너한텐 사진이 안 보여)',
     worldMap: '건축 월드 지도',
@@ -313,6 +314,7 @@ const T = {
     boostOn: (id, model, why) => `🔥 ${name(id)} Boost mode — ${model} · ${why}`,
     boostFail: (id, timeout) => `${name(id)}'s Boost mode ${timeout ? 'took too long' : 'failed'}, so it's answering with the default model`,
     boostOnly: 'The default model requested Boost mode again without a reply or action.', // [fork] Explain the empty fallback.
+    recovery: 'The state file was corrupted, so all members were turned off. Turn on the members you need.', // [fork] Room recovery.
     selfBoost: (why) => `self-requested: ${why}`,
     shotBlind: "(You took a world screenshot, but you can't see pictures.)",
     worldMap: 'Build World map',
@@ -403,6 +405,7 @@ const T = {
     boostOn: (id, model, why) => `🔥 ${name(id)} 本気モード — ${model} · ${why}`,
     boostFail: (id, timeout) => `${name(id)}の本気モードが${timeout ? '時間かかりすぎた' : '失敗した'}から、いつものモデルで答えるね`,
     boostOnly: 'いつものモデルが返事なしで本気モードだけまた頼んできた', // [fork] Explain the empty fallback.
+    recovery: '状態ファイルが破損したので、メンバーを全員オフにしたよ。必要なメンバーをオンにしてね。', // [fork] Room recovery.
     selfBoost: (why) => `自分で判断: ${why}`,
     shotBlind: '(ワールドのスクショを撮ったけど、自分には画像が見えない)',
     worldMap: '建築ワールドの地図',
@@ -535,6 +538,12 @@ function post(m) {
   devBridge.notify(msg);
   return msg;
 }
+
+// [fork] Post once after SSE initialization, even if the previous save failed.
+if (store.recoverRoom && store.lastMessage()?.kind !== 'recovery') {
+  post({ from: 'system', kind: 'recovery', text: tx().recovery });
+}
+if (store.recoverRoom || AI_IDS.some((id) => store.state.seen[id] !== agents[id].seen)) saveSeen(); // [fork] K116
 
 function react(targetId, by, emoji) {
   const msg = store.applyReaction(targetId, by, emoji);
@@ -764,7 +773,8 @@ async function ask(a, reason, openFile, deep = null) {
   const attached = new Set(ups.map((m) => m.id));
   // [fork] Hide boost on every default call after it was used, including text-only retries,
   // and when retrying a failed turn that could not switch it on anyway.
-  const afterBoost = !deep && (token.boostStarted || (!!turnRetries[a.id] && !(hasBoost(a.id) && boostMode() === 'auto' && selfBoostWait(a) <= 0)));
+  const afterBoost = !deep && (token.boostStarted || token.boostDenied // [fork] One direct answer request per turn.
+    || (!!turnRetries[a.id] && !(hasBoost(a.id) && boostMode() === 'auto' && selfBoostWait(a) <= 0)));
   const mode = afterBoost ? 'off' : boostMode();
   const brief = buildBrief(a.id, cfg, { deep, mode, devOnline: devBridge.online, canSee, canReadPdf: adapters.canReadPdf(a.id) });
   const max = adapters.maxPromptChars(a.id) - brief.length - 200;
@@ -772,7 +782,8 @@ async function ask(a, reason, openFile, deep = null) {
   let hist = cfg.historyForPrompt;
   let turn;
   for (;;) {
-    turn = buildTurn(a.id, { store, messages, unseen, cfg: { ...cfg, historyForPrompt: hist }, agent: a, reason, openFile, deepWait, canSee, attached, world: world.summary(a.id, name), reminders: reminders.list });
+    turn = buildTurn(a.id, { store, messages, unseen, cfg: { ...cfg, historyForPrompt: hist }, agent: a, reason, openFile, deepWait,
+      boostDenied: token.boostDenied, canSee, attached, world: world.summary(a.id, name), reminders: reminders.list }); // [fork]
     if (turn.length <= max || hist <= 8) break;
     hist -= 8;
   }
@@ -876,12 +887,32 @@ async function runTurn(a) {
     a.retryable = false; // [fork] Close the retry window before any action, lead-in or follow-up.
     let act = r.act;
     deep = r.deep;
+    // [fork] Keep the request that supplied the last lookup in case the direct answer fails.
+    let beforeLookup;
+    function acceptLookup() {
+      token.check();
+      beforeLookup = act;
+      act = r.act ?? lookupChat(act);
+      deep = r.deep;
+    }
     // [fork] K028: share the self-boost flow between the first and final lookup replies.
     async function maybeSelfBoost(askReason) {
       const selfAsk = act?.boost ?? act?.deep;
-      if (token.boostStarted || !selfAsk || !hasBoost(a.id) || boostMode() !== 'auto' || !room.running) return; // [fork] Share the turn guard with ask().
-      if (selfBoostWait(a) > 0) {
-        store.log(a.id, 'boost requested while cooling down; answering as usual');
+      if (token.boostStarted || token.boostDenied || !selfAsk || token.cancelled) return; // [fork] Share the turn guard with ask().
+      const auto = hasBoost(a.id) && boostMode() === 'auto';
+      if (!auto || selfBoostWait(a) > 0) { // [fork] Ask once on the default model without starting a cooldown.
+        if (auto) store.log(a.id, 'boost requested while cooling down; answering as usual');
+        if (act.action === 'pass' || !boostOnly(act)) return;
+        token.boostDenied = true;
+        const saved = beforeLookup && lookupChat(beforeLookup);
+        try {
+          r = await askRouted(a, askReason, r.openFile, null);
+          act = r.act ?? saved;
+        } catch (e) {
+          if (!saved || token.cancelled || !(e instanceof ModelCallError)) throw e;
+          store.log(a.id, `direct follow-up failed: ${e.message.slice(0, 200)}`);
+          act = saved;
+        }
       } else {
         deep = { by: 'self', reason: tx().selfBoost(String(selfAsk).replace(/\s+/g, ' ').slice(0, 100)) };
         // Let the default model's one-line lead-in ("잠깐, 제대로 답할게") through first.
@@ -922,17 +953,13 @@ async function runTurn(a) {
       token.check(); // [fork] before sharing the shot with the model
       if (shot) {
         r = await askRouted(a, 'open', adapters.canSee(a.id) ? { rel: shot, image: store.abs(shot) } : { rel: shot, text: tx().shotBlind }, deep);
-        token.check(); // [fork]
-        act = r.act ?? lookupChat(act); // [fork]
-        deep = r.deep;
+        acceptLookup(); // [fork]
       } else act = lookupChat(act); // [fork] no shot to ask about
     }
     // world_look: hand over a text map of the building world and ask again (like "open").
     if (act?.world_look && room.running) {
       r = await askRouted(a, 'open', { rel: tx().worldMap, text: world.look(act.world_look) }, deep);
-      token.check(); // [fork]
-      act = r.act ?? lookupChat(act); // [fork]
-      deep = r.deep;
+      acceptLookup(); // [fork]
     }
     // [fork] history_search: attach old messages that match and ask again (like "open").
     if (act?.history_search && room.running) {
@@ -940,9 +967,7 @@ async function runTurn(a) {
       const t = tx();
       const f = searchHistory(token.visibleMessages(), q, { skipLast: a.histShown, nameOf: name }); // [fork] K118
       r = await askRouted(a, 'open', { rel: t.historyTitle(q), text: f.total ? `${t.historyFound(f.total, f.shown)}\n${f.text}` : t.historyNone }, deep);
-      token.check(); // [fork]
-      act = r.act ?? lookupChat(act); // [fork]
-      deep = r.deep;
+      acceptLookup(); // [fork]
     }
     // [fork] fetch: the text of a page the owner linked to (lib/link-reader.mjs), same way.
     if (act?.fetch && !cfg.webSearch) act = lookupChat(act); // [fork] no lookup possible, so no actions
@@ -952,9 +977,7 @@ async function runTurn(a) {
       if (a.id === 'gemini' && !adapters.canReadPdf(a.id)) page.text = page.text.slice(0, 12000); // the CLI takes short prompts only
       store.log(a.id, `fetch ${page.rel}: ${page.text.length} chars`);
       r = await askRouted(a, 'open', page, deep);
-      token.check(); // [fork]
-      act = r.act ?? lookupChat(act); // [fork]
-      deep = r.deep;
+      acceptLookup(); // [fork]
     }
     if (act?.open && room.running) {
       let shorten; // [fork] also used by the text-only retry
@@ -985,9 +1008,7 @@ async function runTurn(a) {
           if (opened.images) return askRouted(a, 'open', { rel: f.rel, text: shorten(openOffice(f, store.abs(f.rel), tx(), { page: act.open_page }).text) }, null);
           return askRouted(a, 'open', { rel: f.rel, text: tx().pdfFailed }, null);
         });
-        token.check(); // [fork]
-        act = r.act ?? lookupChat(act); // [fork]
-        deep = r.deep;
+        acceptLookup(); // [fork]
       } catch (e) {
         if (token.cancelled) throw e; // [fork] propagate through the temporary-file cleanup
         act = lookupChat(act); // [fork] file access or re-ask failed
@@ -1072,7 +1093,8 @@ async function perform(a, act, snapshot, reason, meta = {}) {
   if (typeof act.note_add === 'string' && act.note_add.trim()) { store.appendNote(id, act.note_add); notesChanged = true; }
   if (notesChanged) broadcast('notes', { id, text: store.readNote(id) });
 
-  let msgs = chatMessages(act).slice(0, 4).map((s) => s.slice(0, 2000)); // [fork] Match lookup recovery.
+  const bubbles = chatMessages(act); // [fork] Reflow before applying the short-reply cap.
+  let msgs = bubbles.some((s) => s.length > 2000) ? splitBubbles(bubbles) : bubbles.slice(0, 4);
 
   // If the room moved on a lot while this AI was thinking, drop the stale chatter.
   const movedOn = store.after(snapshot).filter((m) => m.from !== id && m.from !== 'system').length;
