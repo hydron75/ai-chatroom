@@ -8,7 +8,7 @@ import { runInNewContext } from 'node:vm';
 import { Store } from '../lib/store.mjs';
 import { Router } from '../lib/router.mjs';
 import { MEMBERS, displayName, canGenerateImage } from '../lib/members.mjs';
-import { buildBrief, buildTurn, parseAction, modelLabel } from '../lib/prompt.mjs';
+import { buildBrief, buildTurn, parseAction, modelLabel, splitBubbles } from '../lib/prompt.mjs'; // [fork] Shared bubble limits.
 import { pick, getLang, setLang } from '../lib/i18n.mjs';
 import { searchHistory } from '../lib/history-search.mjs';
 
@@ -33,7 +33,7 @@ function turnRoom(t, text = 'hello') {
   const adapters = { canSee: () => true, canReadPdf: () => true, maxPromptChars: () => 100000 };
   const { agents, room, runTurn, router } = runInNewContext(turnCode + '\n({ agents, room, runTurn, router })', {
     cfg, store, adapters, fs, AI_IDS: ['claude'], avail: { claude: true },
-    Router, MEMBERS, displayName, canGenerateImage, pick, getLang, buildBrief, buildTurn, parseAction, modelLabel,
+    Router, MEMBERS, displayName, canGenerateImage, pick, getLang, buildBrief, buildTurn, parseAction, modelLabel, splitBubbles, // [fork]
     world: {
       summary: () => '', look: () => 'map', begin: noop, commit: noop,
       undo() { builds.push('undo'); return { changes: [] }; },
@@ -244,7 +244,7 @@ test('a turn posts all fenced prose and still caps each JSON message at 2000 cha
   assert.equal(chat().join(''), text);
   await run({ messages: [text] });
   assert.equal(a.lastError, '');
-  assert.equal(chat().at(-1), text.slice(0, 2000));
+  assert.deepEqual(chat().slice(2), [text.slice(0, 2000), text.slice(2000)]); // [fork] Both halves, in order.
 });
 
 // [fork] R01: a blank lookup field is not a lookup, in the first reply or in the final one.
